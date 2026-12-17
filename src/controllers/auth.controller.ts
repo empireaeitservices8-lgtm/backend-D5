@@ -19,10 +19,12 @@ import {
 // COOKIE CONFIGURATION
 // ==========================================
 
+const isProduction = env.NODE_ENV === "production";
+
 const cookieOptions: CookieOptions = {
   httpOnly: true,
-  secure: env.NODE_ENV === "production",
-  sameSite: "lax",
+  secure: isProduction,
+  sameSite: isProduction ? "none" : "lax",
   path: "/",
 };
 

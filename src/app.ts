@@ -24,6 +24,9 @@ import {
 
 const app = express();
 
+// Trust reverse proxy headers (Render / load balancers) for accurate rate limiting
+app.set("trust proxy", 1);
+
 // Disable Express identification
 
 app.disable("x-powered-by");
@@ -34,8 +37,12 @@ app.use(helmet());
 
 // Frontend communication
 
+const primaryFrontendOrigin = new URL(
+  env.FRONTEND_URL
+).origin;
+
 const allowedOrigins = new Set<string>([
-  env.FRONTEND_URL,
+  primaryFrontendOrigin,
   ...(env.NODE_ENV === "development"
     ? [
         "http://localhost:3000",
