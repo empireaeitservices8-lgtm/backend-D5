@@ -1,0 +1,124 @@
+import type { Request, Response, NextFunction } from "express";
+import { messageService } from "../services/message.service";
+import { sendSuccess } from "../utils/apiResponse";
+import { getAuthUser, getParamId } from "../utils/requestHelpers";
+
+export const listConversations = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const data = await messageService.listConversations(user.id, req.query);
+    sendSuccess(res, "Conversations retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getMessageSummary = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const data = await messageService.getSummary(user.id);
+    sendSuccess(res, "Message summary retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createConversation = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const data = await messageService.createOrGetConversation(
+      user.id,
+      req.body
+    );
+    sendSuccess(res, "Conversation ready", data, 201);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getConversationDetails = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    const data = await messageService.getConversationDetails(user.id, id);
+    sendSuccess(res, "Conversation retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getConversationMessages = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    const data = await messageService.getMessages(user.id, id, req.query);
+    sendSuccess(res, "Messages retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const sendConversationMessage = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    const data = await messageService.sendMessage(user.id, id, req.body);
+    sendSuccess(res, "Message sent", data, 201);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const markConversationRead = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    await messageService.markAsRead(user.id, id);
+    sendSuccess(res, "Conversation marked as read", null);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const markAllConversationsRead = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    await messageService.markAllAsRead(user.id);
+    sendSuccess(res, "All conversations marked as read", null);
+  } catch (error) {
+    next(error);
+  }
+};
+

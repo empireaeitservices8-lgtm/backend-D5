@@ -1,0 +1,15 @@
+node_modules/
+dist/
+
+.env
+.env.*
+!.env.example
+
+*.log
+coverage/
+uploads/
+/src/generated/prisma
+.agents/
+.claude/
+.windsurf/
+skills-lock.json

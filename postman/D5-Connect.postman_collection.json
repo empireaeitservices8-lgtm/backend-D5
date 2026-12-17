@@ -1,0 +1,363 @@
+{
+  "info": {
+    "name": "D5 Connect Healthcare Recruitment API",
+    "_postman_id": "d5-connect-v1-collection",
+    "description": "Complete API collection for D5 Connect Public, Auth, Job Seeker, Employer, and Admin modules.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5001/api/v1" },
+    { "key": "jobId", "value": "" },
+    { "key": "applicationId", "value": "" },
+    { "key": "resumeId", "value": "" },
+    { "key": "credentialId", "value": "" },
+    { "key": "conversationId", "value": "" },
+    { "key": "eventId", "value": "" },
+    { "key": "courseId", "value": "" },
+    { "key": "planId", "value": "" },
+    { "key": "ticketId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Register User",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/register",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Test Healthcare User\",\n  \"email\": \"user@example.com\",\n  \"password\": \"StrongPass!1234\",\n  \"role\": \"JOB_SEEKER\",\n  \"acceptTerms\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/login",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"StrongPass!1234\"\n}"
+            }
+          }
+        },
+        { "name": "Get Current User", "request": { "method": "GET", "url": "{{baseUrl}}/auth/me" } },
+        { "name": "Logout", "request": { "method": "POST", "url": "{{baseUrl}}/auth/logout" } },
+        { "name": "Logout All Sessions", "request": { "method": "POST", "url": "{{baseUrl}}/auth/logout-all" } },
+        {
+          "name": "Forgot Password",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/forgot-password",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"user@example.com\"\n}" }
+          }
+        },
+        {
+          "name": "Reset Password",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/reset-password",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"token\": \"RESET_TOKEN\",\n  \"newPassword\": \"NewStrongPass!1234\"\n}" }
+          }
+        },
+        {
+          "name": "Change Password",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/change-password",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"currentPassword\": \"StrongPass!1234\",\n  \"newPassword\": \"NewStrongPass!1234\"\n}" }
+          }
+        },
+        { "name": "Request Email Verification", "request": { "method": "POST", "url": "{{baseUrl}}/auth/request-verification" } },
+        {
+          "name": "Verify Email",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/verify-email",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"token\": \"VERIFY_TOKEN\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Public APIs",
+      "item": [
+        { "name": "Health Check", "request": { "method": "GET", "url": "{{baseUrl}}/health" } },
+        { "name": "Home Data", "request": { "method": "GET", "url": "{{baseUrl}}/public/home" } },
+        { "name": "Public Jobs", "request": { "method": "GET", "url": "{{baseUrl}}/public/jobs" } },
+        { "name": "Public Employers", "request": { "method": "GET", "url": "{{baseUrl}}/public/employers" } },
+        { "name": "Public Professionals", "request": { "method": "GET", "url": "{{baseUrl}}/public/professionals" } },
+        { "name": "Public Events", "request": { "method": "GET", "url": "{{baseUrl}}/public/events" } },
+        { "name": "Public Courses", "request": { "method": "GET", "url": "{{baseUrl}}/public/courses" } },
+        { "name": "Public News", "request": { "method": "GET", "url": "{{baseUrl}}/public/news" } },
+        { "name": "Public Plans", "request": { "method": "GET", "url": "{{baseUrl}}/public/plans" } },
+        {
+          "name": "Submit Contact Enquiry",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/public/contact",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"fullName\": \"Visitor\",\n  \"email\": \"visitor@example.com\",\n  \"enquiryType\": \"General Enquiry\",\n  \"subject\": \"Platform Question\",\n  \"message\": \"Looking for information about hospital onboarding.\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Job Seeker",
+      "item": [
+        { "name": "Dashboard Overview", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/overview" } },
+        { "name": "Get Profile", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/profile" } },
+        { "name": "Find Jobs", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/jobs" } },
+        { "name": "Job Details", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/jobs/{{jobId}}" } },
+        { "name": "List Invitations", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/invitations" } }
+      ]
+    },
+    {
+      "name": "Employer",
+      "item": [
+        { "name": "Employer Overview", "request": { "method": "GET", "url": "{{baseUrl}}/employer/overview" } },
+        { "name": "Recruitment Analytics", "request": { "method": "GET", "url": "{{baseUrl}}/employer/analytics" } },
+        { "name": "Organization Profile", "request": { "method": "GET", "url": "{{baseUrl}}/employer/profile" } },
+        { "name": "Talent Search", "request": { "method": "GET", "url": "{{baseUrl}}/employer/talent" } },
+        { "name": "Saved Candidates", "request": { "method": "GET", "url": "{{baseUrl}}/employer/saved-candidates" } },
+        {
+          "name": "Send Job Invitation",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/employer/invitations",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"jobId\": \"{{jobId}}\",\n  \"jobSeekerId\": \"CANDIDATE_PROFILE_ID\",\n  \"message\": \"We would love to invite you to apply for this ICU role.\"\n}" }
+          }
+        },
+        { "name": "List Sent Invitations", "request": { "method": "GET", "url": "{{baseUrl}}/employer/invitations" } },
+        { "name": "Employer Verification Docs", "request": { "method": "GET", "url": "{{baseUrl}}/employer/verification" } }
+      ]
+    },
+    {
+      "name": "Jobs",
+      "item": [
+        { "name": "Employer List Jobs", "request": { "method": "GET", "url": "{{baseUrl}}/employer/jobs" } },
+        {
+          "name": "Create Job",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/employer/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"title\": \"ICU Staff Nurse\",\n  \"specialty\": \"Critical Care\",\n  \"description\": \"Provide high-dependency patient monitoring and acute ICU care.\",\n  \"jobType\": \"FULL_TIME\",\n  \"workMode\": \"ON_SITE\",\n  \"country\": \"India\",\n  \"state\": \"Kerala\",\n  \"city\": \"Kochi\",\n  \"vacancies\": 2\n}" }
+          }
+        },
+        { "name": "Publish Job", "request": { "method": "PATCH", "url": "{{baseUrl}}/employer/jobs/{{jobId}}/publish" } },
+        { "name": "Pause Job", "request": { "method": "PATCH", "url": "{{baseUrl}}/employer/jobs/{{jobId}}/pause" } },
+        { "name": "Close Job", "request": { "method": "PATCH", "url": "{{baseUrl}}/employer/jobs/{{jobId}}/close" } }
+      ]
+    },
+    {
+      "name": "Applications",
+      "item": [
+        {
+          "name": "Apply for Job",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/job-seeker/applications",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"jobId\": \"{{jobId}}\",\n  \"resumeId\": \"{{resumeId}}\",\n  \"coverLetter\": \"Experienced critical care nurse available immediately.\"\n}" }
+          }
+        },
+        { "name": "Job Seeker My Applications", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/applications" } },
+        { "name": "Employer Applications", "request": { "method": "GET", "url": "{{baseUrl}}/employer/applications" } },
+        {
+          "name": "Update Application Status",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/employer/applications/{{applicationId}}/status",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"SHORTLISTED\",\n  \"note\": \"Strong ICU clinical background.\"\n}" }
+          }
+        },
+        {
+          "name": "Schedule Interview",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/employer/interviews",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\",\n  \"mode\": \"ONLINE\",\n  \"scheduledAt\": \"2027-01-10T10:00:00.000Z\",\n  \"durationMinutes\": 45,\n  \"meetingLink\": \"https://meet.example.com/d5-interview\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Saved Jobs",
+      "item": [
+        { "name": "List Saved Jobs", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/saved-jobs" } },
+        { "name": "Save Job", "request": { "method": "POST", "url": "{{baseUrl}}/job-seeker/saved-jobs/{{jobId}}" } },
+        { "name": "Remove Saved Job", "request": { "method": "DELETE", "url": "{{baseUrl}}/job-seeker/saved-jobs/{{jobId}}" } }
+      ]
+    },
+    {
+      "name": "Resumes",
+      "item": [
+        { "name": "List Resumes", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/resumes" } },
+        { "name": "Download Resume", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/resumes/{{resumeId}}/download" } },
+        { "name": "Set Default Resume", "request": { "method": "PATCH", "url": "{{baseUrl}}/job-seeker/resumes/{{resumeId}}/default" } }
+      ]
+    },
+    {
+      "name": "Verification",
+      "item": [
+        { "name": "Job Seeker Credentials", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/credentials" } },
+        { "name": "Admin Credential Queue", "request": { "method": "GET", "url": "{{baseUrl}}/admin/credentials" } },
+        {
+          "name": "Admin Review Credential",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/admin/credentials/{{credentialId}}/review",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"VERIFIED\"\n}" }
+          }
+        },
+        { "name": "Admin Employer Verification Queue", "request": { "method": "GET", "url": "{{baseUrl}}/admin/employer-verifications" } }
+      ]
+    },
+    {
+      "name": "Network",
+      "item": [
+        { "name": "Discover Professionals", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/network/professionals" } },
+        {
+          "name": "Send Connection Request",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/job-seeker/network/requests",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"professionalId\": \"TARGET_PROFILE_ID\"\n}" }
+          }
+        },
+        { "name": "My Connections", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/network/connections" } }
+      ]
+    },
+    {
+      "name": "Messages",
+      "item": [
+        { "name": "List Conversations", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/conversations" } },
+        {
+          "name": "Create Conversation",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/job-seeker/conversations",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"participantId\": \"USER_ID\",\n  \"type\": \"PROFESSIONAL\"\n}" }
+          }
+        },
+        {
+          "name": "Send Message",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/job-seeker/conversations/{{conversationId}}/messages",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"content\": \"Hello, great to connect!\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        { "name": "List Notifications", "request": { "method": "GET", "url": "{{baseUrl}}/notifications" } },
+        { "name": "Mark All Read", "request": { "method": "PATCH", "url": "{{baseUrl}}/notifications/read-all" } },
+        { "name": "Notification Preferences", "request": { "method": "GET", "url": "{{baseUrl}}/notifications/preferences" } }
+      ]
+    },
+    {
+      "name": "Events",
+      "item": [
+        { "name": "Browse Events (Job Seeker)", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/events" } },
+        {
+          "name": "Register for Event",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/job-seeker/event-registrations",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"eventId\": \"{{eventId}}\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Courses",
+      "item": [
+        { "name": "Browse Courses (Job Seeker)", "request": { "method": "GET", "url": "{{baseUrl}}/job-seeker/courses" } },
+        {
+          "name": "Enroll in Course",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/job-seeker/course-enrollments",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"courseId\": \"{{courseId}}\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "News",
+      "item": [
+        { "name": "Admin List News", "request": { "method": "GET", "url": "{{baseUrl}}/admin/news" } },
+        { "name": "Public News Feed", "request": { "method": "GET", "url": "{{baseUrl}}/public/news" } }
+      ]
+    },
+    {
+      "name": "Membership",
+      "item": [
+        { "name": "List Membership Plans", "request": { "method": "GET", "url": "{{baseUrl}}/billing/plans" } },
+        { "name": "Current Subscription", "request": { "method": "GET", "url": "{{baseUrl}}/billing/subscription" } }
+      ]
+    },
+    {
+      "name": "Payments",
+      "item": [
+        {
+          "name": "Test Mode Checkout",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/billing/checkout",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"planId\": \"{{planId}}\",\n  \"billingCycle\": \"MONTHLY\"\n}" }
+          }
+        },
+        { "name": "Payment History", "request": { "method": "GET", "url": "{{baseUrl}}/billing/payments" } }
+      ]
+    },
+    {
+      "name": "Support",
+      "item": [
+        { "name": "My Tickets", "request": { "method": "GET", "url": "{{baseUrl}}/support/tickets" } },
+        {
+          "name": "Create Support Ticket",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/support/tickets",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"category\": \"General Support\",\n  \"subject\": \"Verification Query\",\n  \"message\": \"Checking estimated turnaround time for nursing license review.\"\n}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "item": [
+        { "name": "Admin Overview", "request": { "method": "GET", "url": "{{baseUrl}}/admin/overview" } },
+        { "name": "Admin Users", "request": { "method": "GET", "url": "{{baseUrl}}/admin/users" } },
+        { "name": "Admin Reports JSON", "request": { "method": "GET", "url": "{{baseUrl}}/admin/reports" } },
+        { "name": "Admin Reports CSV", "request": { "method": "GET", "url": "{{baseUrl}}/admin/reports?format=csv" } },
+        { "name": "Admin Audit Logs", "request": { "method": "GET", "url": "{{baseUrl}}/admin/audit-logs" } }
+      ]
+    }
+  ]
+}
+

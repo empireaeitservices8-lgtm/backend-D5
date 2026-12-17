@@ -1,0 +1,920 @@
+import { z } from "zod";
+import { prisma } from "../config/database";
+import {
+  Prisma,
+  type EventMode,
+  type EventType,
+} from "../generated/prisma/client";
+import { AppError } from "../utils/AppError";
+import { createNotification } from "./notification.service";
+import { jobSeekerJobService } from "./jobSeekerJob.service";
+
+const publicDirectoryQuerySchema = z.object({
+  search: z.string().trim().optional(),
+  location: z.string().trim().optional(),
+  organizationType: z.string().trim().optional(),
+  specialty: z.string().trim().optional(),
+  availability: z.string().trim().optional(),
+  minExperience: z.coerce.number().int().min(0).optional(),
+  verifiedOnly: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  hiringOnly: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  sort: z.string().trim().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+
+const eventQuerySchema = z.object({
+  search: z.string().trim().optional(),
+  category: z.enum(["CONFERENCE", "WORKSHOP", "WEBINAR", "COURSE"]).optional(),
+  mode: z.enum(["ONLINE", "OFFLINE", "HYBRID"]).optional(),
+  freeOnly: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  certificateOnly: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+
+const courseQuerySchema = z.object({
+  search: z.string().trim().optional(),
+  category: z.string().trim().optional(),
+  mode: z.enum(["ONLINE", "OFFLINE", "HYBRID"]).optional(),
+  freeOnly: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+
+const newsQuerySchema = z.object({
+  search: z.string().trim().optional(),
+  category: z.string().trim().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+
+const registerEventSchema = z.object({
+  eventId: z.string().uuid("Valid event ID is required"),
+});
+
+const enrollCourseSchema = z.object({
+  courseId: z.string().uuid("Valid course ID is required"),
+});
+
+function getInitials(name: string) {
+  return (
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p.charAt(0).toUpperCase())
+      .join("") || "D5"
+  );
+}
+
+const brandPalette = [
+  "bg-blue-50 text-blue-700",
+  "bg-emerald-50 text-emerald-700",
+  "bg-violet-50 text-violet-700",
+  "bg-orange-50 text-orange-700",
+  "bg-cyan-50 text-cyan-700",
+];
+
+function formatEvent(
+  e: Prisma.EventGetPayload<{
+    include: { _count: { select: { registrations: true } } };
+  }>
+) {
+  return {
+    id: e.id,
+    title: e.title,
+    description: e.description,
+    organizer: e.organizer,
+    category: e.category,
+    mode: e.mode,
+    status: e.status,
+    startDate: e.startDate.toISOString(),
+    endDate: e.endDate?.toISOString() ?? undefined,
+    location: e.location,
+    meetingLink: undefined, // Never expose private meeting links publicly
+    duration: e.duration,
+    price: Number(e.price),
+    currency: e.currency,
+    capacity: e.capacity ?? undefined,
+    registeredCount: e._count.registrations,
+    certificateProvided: e.certificateProvided,
+    registrationOpen:
+      e.status === "PUBLISHED" &&
+      e.startDate.getTime() > Date.now() &&
+      (e.capacity === null || e._count.registrations < e.capacity),
+    image: e.bannerImage ?? undefined,
+    isFeatured: e.isFeatured,
+  };
+}
+
+export const contentService = {
+  // Public Home aggregation
+  async getPublicHomeData() {
+    const now = new Date();
+    const [
+      jobsResult,
+      employers,
+      professionals,
+      events,
+      courses,
+      news,
+      specialties,
+      sections,
+    ] = await Promise.all([
+      jobSeekerJobService.getJobs({ page: 1, limit: 6, sort: "LATEST" }),
+      prisma.employerProfile.findMany({
+        where: { user: { status: "ACTIVE", role: "EMPLOYER" } },
+        orderBy: [{ verificationStatus: "desc" }, { createdAt: "desc" }],
+        take: 6,
+        include: {
+          _count: {
+            select: {
+              jobs: { where: { status: "PUBLISHED", vacancies: { gt: 0 } } },
+            },
+          },
+        },
+      }),
+      prisma.jobSeekerProfile.findMany({
+        where: {
+          visibleToEmployers: true,
+          user: { status: "ACTIVE", role: "JOB_SEEKER" },
+        },
+        orderBy: [{ verificationStatus: "desc" }, { experienceYears: "desc" }],
+        take: 4,
+        include: {
+          user: { select: { fullName: true } },
+          education: true,
+          skills: true,
+        },
+      }),
+      prisma.event.findMany({
+        where: { status: "PUBLISHED", startDate: { gte: now } },
+        orderBy: [{ isFeatured: "desc" }, { startDate: "asc" }],
+        take: 4,
+        include: { _count: { select: { registrations: true } } },
+      }),
+      prisma.course.findMany({
+        where: { status: "PUBLISHED" },
+        orderBy: [{ isFeatured: "desc" }, { createdAt: "desc" }],
+        take: 4,
+      }),
+      prisma.newsArticle.findMany({
+        where: { status: "PUBLISHED" },
+        orderBy: [{ isFeatured: "desc" }, { publishedAt: "desc" }],
+        take: 3,
+      }),
+      prisma.masterCategory.findMany({
+        where: { kind: "SPECIALTY", isActive: true },
+        orderBy: { sortOrder: "asc" },
+      }),
+      prisma.contentSection.findMany({
+        where: { isActive: true },
+      }),
+    ]);
+
+    return {
+      featuredJobs: jobsResult.jobs,
+      trustedEmployers: employers.map((emp, idx) => ({
+        id: emp.id,
+        name: emp.organizationName,
+        initials: getInitials(emp.organizationName),
+        logo: emp.logo ?? undefined,
+        location: [emp.city, emp.state].filter(Boolean).join(", ") || emp.country,
+        organizationType: emp.organizationType,
+        openJobs: emp._count.jobs,
+        isVerified: emp.verificationStatus === "VERIFIED",
+        brandColor: brandPalette[idx % brandPalette.length],
+      })),
+      featuredProfessionals: professionals.map((p, idx) => ({
+        id: p.id,
+        fullName: p.user.fullName,
+        initials: getInitials(p.user.fullName),
+        designation: p.designation ?? "Healthcare Professional",
+        specialty: p.specialty ?? "Healthcare",
+        qualification: p.education.map((e) => e.degree).join(", ") || "",
+        experienceYears: p.experienceYears,
+        location: [p.city, p.state].filter(Boolean).join(", ") || p.country,
+        rating: 0,
+        reviewCount: 0,
+        isVerified: p.verificationStatus === "VERIFIED",
+        availability: p.openToWork ? "OPEN_TO_WORK" : "NOT_AVAILABLE",
+        skills: p.skills.map((s) => s.name),
+        profileImage: p.profileImage ?? undefined,
+        avatarColor: brandPalette[idx % brandPalette.length],
+      })),
+      upcomingEvents: events.map(formatEvent),
+      featuredCourses: courses.map((c) => ({
+        id: c.id,
+        title: c.title,
+        category: c.category,
+        instructorName: c.instructorName,
+        description: c.description,
+        duration: c.duration,
+        mode: c.mode,
+        price: Number(c.price),
+        currency: c.currency,
+        bannerImage: c.bannerImage ?? undefined,
+        certificateProvided: c.certificateProvided,
+        isFeatured: c.isFeatured,
+      })),
+      latestNews: news.map((n) => ({
+        id: n.id,
+        slug: n.slug,
+        title: n.title,
+        excerpt: n.excerpt,
+        category: n.category,
+        author: n.author,
+        coverImage: n.coverImage ?? undefined,
+        readingTime: n.readingTime,
+        publishedAt: (n.publishedAt ?? n.createdAt).toISOString(),
+        isFeatured: n.isFeatured,
+      })),
+      specialties,
+      contentSections: sections,
+    };
+  },
+
+  // Public Employers Directory
+  async listPublicEmployers(query: unknown) {
+    const {
+      search,
+      location,
+      organizationType,
+      verifiedOnly,
+      hiringOnly,
+      page,
+      limit,
+    } = publicDirectoryQuerySchema.parse(query);
+
+    const conditions: Prisma.EmployerProfileWhereInput[] = [
+      { user: { status: "ACTIVE", role: "EMPLOYER" } },
+    ];
+    if (verifiedOnly) conditions.push({ verificationStatus: "VERIFIED" });
+    if (organizationType) {
+      conditions.push({ organizationType: { contains: organizationType } });
+    }
+    if (hiringOnly) {
+      conditions.push({
+        jobs: { some: { status: "PUBLISHED", vacancies: { gt: 0 } } },
+      });
+    }
+    if (location) {
+      conditions.push({
+        OR: [
+          { city: { contains: location } },
+          { state: { contains: location } },
+          { country: { contains: location } },
+        ],
+      });
+    }
+    if (search) {
+      conditions.push({
+        OR: [
+          { organizationName: { contains: search } },
+          { organizationType: { contains: search } },
+          { description: { contains: search } },
+        ],
+      });
+    }
+
+    const where: Prisma.EmployerProfileWhereInput = { AND: conditions };
+
+    const [rows, total] = await Promise.all([
+      prisma.employerProfile.findMany({
+        where,
+        orderBy: [{ verificationStatus: "desc" }, { organizationName: "asc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          _count: {
+            select: {
+              jobs: { where: { status: "PUBLISHED", vacancies: { gt: 0 } } },
+            },
+          },
+        },
+      }),
+      prisma.employerProfile.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((emp, idx) => ({
+        id: emp.id,
+        name: emp.organizationName,
+        initials: getInitials(emp.organizationName),
+        logo: emp.logo ?? undefined,
+        location: [emp.city, emp.state].filter(Boolean).join(", ") || emp.country,
+        organizationType: emp.organizationType,
+        openJobs: emp._count.jobs,
+        isVerified: emp.verificationStatus === "VERIFIED",
+        brandColor: brandPalette[idx % brandPalette.length],
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  },
+
+  async getPublicEmployerById(employerId: string) {
+    const now = new Date();
+    const emp = await prisma.employerProfile.findFirst({
+      where: {
+        id: employerId,
+        user: { status: "ACTIVE", role: "EMPLOYER" },
+      },
+      include: {
+        jobs: {
+          where: {
+            status: "PUBLISHED",
+            vacancies: { gt: 0 },
+            OR: [
+              { applicationDeadline: null },
+              { applicationDeadline: { gt: now } },
+            ],
+          },
+          orderBy: { publishedAt: "desc" },
+          include: { skills: true },
+        },
+      },
+    });
+
+    if (!emp) throw new AppError("Employer not found", 404);
+
+    return {
+      id: emp.id,
+      name: emp.organizationName,
+      initials: getInitials(emp.organizationName),
+      logo: emp.logo ?? undefined,
+      coverImage: emp.coverImage ?? undefined,
+      location:
+        [emp.city, emp.state, emp.country].filter(Boolean).join(", ") ||
+        emp.country,
+      organizationType: emp.organizationType,
+      openJobs: emp.jobs.length,
+      isVerified: emp.verificationStatus === "VERIFIED",
+      brandColor: brandPalette[0],
+      details: {
+        description: emp.description ?? "",
+        address: emp.address ?? [emp.city, emp.state, emp.country].filter(Boolean).join(", "),
+        website: emp.website ?? undefined,
+        email: emp.contactEmail ?? undefined,
+        phone: emp.contactPhone ?? undefined,
+        establishedYear: emp.establishedYear ?? undefined,
+        employeeCount: emp.employeeCount ?? undefined,
+      },
+      jobs: emp.jobs.map((j) => ({
+        id: j.id,
+        title: j.title,
+        employerName: emp.organizationName,
+        isVerified: emp.verificationStatus === "VERIFIED",
+        location: [j.city, j.state, j.country].filter(Boolean).join(", "),
+        specialty: j.specialty,
+        jobType: j.jobType,
+        workMode: j.workMode,
+        experience:
+          j.experienceMax !== null
+            ? `${j.experienceMin}-${j.experienceMax} years`
+            : `${j.experienceMin}+ years`,
+        salaryMin: j.showSalary && j.salaryMin !== null ? Number(j.salaryMin) : 0,
+        salaryMax: j.showSalary && j.salaryMax !== null ? Number(j.salaryMax) : 0,
+        currency: j.currency,
+        postedAt: (j.publishedAt ?? j.createdAt).toISOString(),
+        isFeatured: j.isFeatured,
+      })),
+    };
+  },
+
+  // Public Professionals Directory
+  async listPublicProfessionals(query: unknown) {
+    const {
+      search,
+      location,
+      specialty,
+      minExperience,
+      verifiedOnly,
+      page,
+      limit,
+    } = publicDirectoryQuerySchema.parse(query);
+
+    const conditions: Prisma.JobSeekerProfileWhereInput[] = [
+      { visibleToEmployers: true },
+      { user: { status: "ACTIVE", role: "JOB_SEEKER" } },
+    ];
+    if (verifiedOnly) conditions.push({ verificationStatus: "VERIFIED" });
+    if (specialty) conditions.push({ specialty: { contains: specialty } });
+    if (minExperience !== undefined) {
+      conditions.push({ experienceYears: { gte: minExperience } });
+    }
+    if (location) {
+      conditions.push({
+        OR: [
+          { city: { contains: location } },
+          { state: { contains: location } },
+          { country: { contains: location } },
+        ],
+      });
+    }
+    if (search) {
+      conditions.push({
+        OR: [
+          { user: { fullName: { contains: search } } },
+          { designation: { contains: search } },
+          { specialty: { contains: search } },
+          { skills: { some: { name: { contains: search } } } },
+        ],
+      });
+    }
+
+    const where: Prisma.JobSeekerProfileWhereInput = { AND: conditions };
+
+    const [rows, total] = await Promise.all([
+      prisma.jobSeekerProfile.findMany({
+        where,
+        orderBy: [{ verificationStatus: "desc" }, { experienceYears: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          user: { select: { fullName: true } },
+          education: true,
+          skills: true,
+        },
+      }),
+      prisma.jobSeekerProfile.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((p, idx) => ({
+        id: p.id,
+        fullName: p.user.fullName,
+        initials: getInitials(p.user.fullName),
+        designation: p.designation ?? "Healthcare Professional",
+        specialty: p.specialty ?? "Healthcare",
+        qualification: p.education.map((e) => e.degree).join(", ") || "",
+        experienceYears: p.experienceYears,
+        location: [p.city, p.state].filter(Boolean).join(", ") || p.country,
+        rating: 0,
+        reviewCount: 0,
+        isVerified: p.verificationStatus === "VERIFIED",
+        availability: p.openToWork ? "OPEN_TO_WORK" : "NOT_AVAILABLE",
+        skills: p.skills.map((s) => s.name),
+        profileImage: p.profileImage ?? undefined,
+        avatarColor: brandPalette[idx % brandPalette.length],
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  },
+
+  async getPublicProfessionalById(profileId: string) {
+    const p = await prisma.jobSeekerProfile.findFirst({
+      where: {
+        id: profileId,
+        visibleToEmployers: true,
+        user: { status: "ACTIVE", role: "JOB_SEEKER" },
+      },
+      include: {
+        user: { select: { fullName: true, email: true, phone: true } },
+        education: { orderBy: { graduationYear: "desc" } },
+        workExperience: { orderBy: { startDate: "desc" } },
+        certifications: true,
+        languages: true,
+        skills: true,
+      },
+    });
+    if (!p) throw new AppError("Professional profile not found", 404);
+
+    return {
+      id: p.id,
+      fullName: p.user.fullName,
+      initials: getInitials(p.user.fullName),
+      designation: p.designation ?? "Healthcare Professional",
+      specialty: p.specialty ?? "Healthcare",
+      qualification: p.education.map((e) => e.degree).join(", ") || "",
+      experienceYears: p.experienceYears,
+      location: [p.city, p.state, p.country].filter(Boolean).join(", "),
+      rating: 0,
+      reviewCount: 0,
+      isVerified: p.verificationStatus === "VERIFIED",
+      availability: p.openToWork ? "OPEN_TO_WORK" : "NOT_AVAILABLE",
+      skills: p.skills.map((s) => s.name),
+      profileImage: p.profileImage ?? undefined,
+      avatarColor: brandPalette[0],
+      email: p.showContactDetails ? p.user.email : undefined,
+      phone: p.showContactDetails ? (p.user.phone ?? undefined) : undefined,
+      details: {
+        summary: p.professionalSummary ?? "",
+        education: p.education,
+        experience: p.workExperience.map((w) => ({
+          id: w.id,
+          designation: w.designation,
+          organization: w.organization,
+          startDate: w.startDate.toISOString().slice(0, 10),
+          endDate: w.endDate ? w.endDate.toISOString().slice(0, 10) : undefined,
+          isCurrent: w.currentlyWorking,
+          description: w.responsibilities ?? "",
+        })),
+        certifications: p.certifications,
+        languages: p.languages.map((l) => l.language),
+        specializations: p.specialty ? [p.specialty] : [],
+        preferredLocations: p.preferredLocation ? [p.preferredLocation] : [],
+        preferredJobTypes: p.preferredJobType ? [p.preferredJobType] : [],
+      },
+    };
+  },
+
+  // Public & Job Seeker Events
+  async listPublishedEvents(query: unknown) {
+    const { search, category, mode, freeOnly, certificateOnly, page, limit } =
+      eventQuerySchema.parse(query);
+
+    const where: Prisma.EventWhereInput = {
+      status: "PUBLISHED",
+      ...(category ? { category: category as EventType } : {}),
+      ...(mode ? { mode: mode as EventMode } : {}),
+      ...(freeOnly ? { price: { equals: 0 } } : {}),
+      ...(certificateOnly ? { certificateProvided: true } : {}),
+      ...(search
+        ? {
+            OR: [
+              { title: { contains: search } },
+              { description: { contains: search } },
+              { organizer: { contains: search } },
+              { location: { contains: search } },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total] = await Promise.all([
+      prisma.event.findMany({
+        where,
+        orderBy: [{ isFeatured: "desc" }, { startDate: "asc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: { _count: { select: { registrations: true } } },
+      }),
+      prisma.event.count({ where }),
+    ]);
+
+    return {
+      items: rows.map(formatEvent),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  },
+
+  async getPublishedEventById(eventId: string) {
+    const event = await prisma.event.findFirst({
+      where: { id: eventId, status: "PUBLISHED" },
+      include: { _count: { select: { registrations: true } } },
+    });
+    if (!event) throw new AppError("Event not found", 404);
+    return formatEvent(event);
+  },
+
+  async getEventRegistrationSummary(userId: string) {
+    const now = new Date();
+    const [total, upcoming, attended, certificates] =
+      await Promise.all([
+        prisma.eventRegistration.count({
+          where: { userId, status: { not: "CANCELLED" } },
+        }),
+        prisma.eventRegistration.count({
+          where: {
+            userId,
+            status: "REGISTERED",
+            event: { startDate: { gte: now } },
+          },
+        }),
+        prisma.eventRegistration.count({
+          where: { userId, status: "ATTENDED" },
+        }),
+        prisma.eventRegistration.count({
+          where: { userId, certificateIssuedAt: { not: null } },
+        }),
+      ]);
+
+    return { total, upcoming, attended, certificates };
+  },
+
+  async registerForEvent(userId: string, body: unknown) {
+    const { eventId } = registerEventSchema.parse(body);
+
+    return prisma.$transaction(async (tx) => {
+      const event = await tx.event.findFirst({
+        where: { id: eventId, status: "PUBLISHED" },
+        include: { _count: { select: { registrations: true } } },
+      });
+      if (!event) throw new AppError("Event not found or unavailable", 404);
+      if (event.startDate.getTime() <= Date.now()) {
+        throw new AppError("Registration for this event has closed", 400);
+      }
+      if (
+        event.capacity !== null &&
+        event._count.registrations >= event.capacity
+      ) {
+        throw new AppError("This event has reached maximum capacity", 400);
+      }
+
+      const existing = await tx.eventRegistration.findUnique({
+        where: { eventId_userId: { eventId, userId } },
+      });
+      if (existing && existing.status !== "CANCELLED") {
+        throw new AppError("You are already registered for this event", 409);
+      }
+
+      const reg = existing
+        ? await tx.eventRegistration.update({
+            where: { id: existing.id },
+            data: { status: "REGISTERED" },
+          })
+        : await tx.eventRegistration.create({
+            data: { eventId, userId, status: "REGISTERED" },
+          });
+
+      await createNotification(tx, {
+        userId,
+        type: "EVENT_REGISTRATION",
+        title: "Event Registration Confirmed",
+        message: `You are registered for "${event.title}".`,
+        link: "/job-seeker/events",
+        entityType: "EventRegistration",
+        entityId: reg.id,
+      });
+
+      return reg;
+    });
+  },
+
+  async listMyEventRegistrations(userId: string, query: { status?: string; page?: number; limit?: number }) {
+    const page = Number(query.page) || 1;
+    const limit = Math.min(Number(query.limit) || 20, 50);
+    const where: Prisma.EventRegistrationWhereInput = {
+      userId,
+      ...(query.status
+        ? { status: query.status as "REGISTERED" | "ATTENDED" | "CANCELLED" }
+        : {}),
+    };
+
+    const [rows, total] = await Promise.all([
+      prisma.eventRegistration.findMany({
+        where,
+        orderBy: { registeredAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          event: { include: { _count: { select: { registrations: true } } } },
+        },
+      }),
+      prisma.eventRegistration.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        eventId: r.eventId,
+        status: r.status,
+        registeredAt: r.registeredAt.toISOString(),
+        certificateCode: r.certificateCode ?? undefined,
+        certificateIssuedAt: r.certificateIssuedAt?.toISOString(),
+        event: formatEvent(r.event),
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  },
+
+  async cancelEventRegistration(userId: string, registrationId: string) {
+    const existing = await prisma.eventRegistration.findFirst({
+      where: { id: registrationId, userId },
+    });
+    if (!existing) throw new AppError("Registration not found", 404);
+    if (existing.status === "ATTENDED") {
+      throw new AppError("Attended event registration cannot be cancelled", 400);
+    }
+
+    return prisma.eventRegistration.update({
+      where: { id: existing.id },
+      data: { status: "CANCELLED" },
+    });
+  },
+
+  async listEventCertificates(userId: string) {
+    const rows = await prisma.eventRegistration.findMany({
+      where: { userId, certificateIssuedAt: { not: null } },
+      include: { event: { select: { id: true, title: true } } },
+      orderBy: { certificateIssuedAt: "desc" },
+    });
+
+    return rows.map((r) => ({
+      id: r.id,
+      eventId: r.eventId,
+      registrationId: r.id,
+      eventTitle: r.event.title,
+      certificateCode: r.certificateCode,
+      issuedAt: r.certificateIssuedAt!.toISOString(),
+    }));
+  },
+
+  // Courses
+  async listPublishedCourses(query: unknown) {
+    const { search, category, mode, freeOnly, page, limit } =
+      courseQuerySchema.parse(query);
+    const where: Prisma.CourseWhereInput = {
+      status: "PUBLISHED",
+      ...(category ? { category: { contains: category } } : {}),
+      ...(mode ? { mode: mode as EventMode } : {}),
+      ...(freeOnly ? { price: { equals: 0 } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { title: { contains: search } },
+              { description: { contains: search } },
+              { instructorName: { contains: search } },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total] = await Promise.all([
+      prisma.course.findMany({
+        where,
+        orderBy: [{ isFeatured: "desc" }, { createdAt: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: { _count: { select: { enrollments: true } } },
+      }),
+      prisma.course.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((c) => ({
+        ...c,
+        price: Number(c.price),
+        enrolledCount: c._count.enrollments,
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  },
+
+  async getPublishedCourseById(courseId: string) {
+    const c = await prisma.course.findFirst({
+      where: { id: courseId, status: "PUBLISHED" },
+      include: { _count: { select: { enrollments: true } } },
+    });
+    if (!c) throw new AppError("Course not found", 404);
+    return {
+      ...c,
+      price: Number(c.price),
+      enrolledCount: c._count.enrollments,
+    };
+  },
+
+  async enrollInCourse(userId: string, body: unknown) {
+    const { courseId } = enrollCourseSchema.parse(body);
+
+    return prisma.$transaction(async (tx) => {
+      const course = await tx.course.findFirst({
+        where: { id: courseId, status: "PUBLISHED" },
+      });
+      if (!course) throw new AppError("Course not found or unavailable", 404);
+
+      const existing = await tx.courseEnrollment.findUnique({
+        where: { courseId_userId: { courseId, userId } },
+      });
+      if (existing && existing.status !== "CANCELLED") {
+        throw new AppError("You are already enrolled in this course", 409);
+      }
+
+      const enrollment = existing
+        ? await tx.courseEnrollment.update({
+            where: { id: existing.id },
+            data: { status: "ENROLLED" },
+          })
+        : await tx.courseEnrollment.create({
+            data: { courseId, userId, status: "ENROLLED" },
+          });
+
+      await createNotification(tx, {
+        userId,
+        type: "COURSE_ENROLLMENT",
+        title: "Course Enrollment Confirmed",
+        message: `You have enrolled in "${course.title}".`,
+        link: "/job-seeker/events",
+        entityType: "CourseEnrollment",
+        entityId: enrollment.id,
+      });
+
+      return enrollment;
+    });
+  },
+
+  async listMyCourseEnrollments(userId: string) {
+    const rows = await prisma.courseEnrollment.findMany({
+      where: { userId },
+      orderBy: { enrolledAt: "desc" },
+      include: { course: true },
+    });
+    return rows.map((r) => ({
+      ...r,
+      course: { ...r.course, price: Number(r.course.price) },
+    }));
+  },
+
+  // Public News
+  async listPublishedNews(query: unknown) {
+    const { search, category, page, limit } = newsQuerySchema.parse(query);
+    const where: Prisma.NewsArticleWhereInput = {
+      status: "PUBLISHED",
+      ...(category && category !== "ALL" ? { category } : {}),
+      ...(search
+        ? {
+            OR: [
+              { title: { contains: search } },
+              { excerpt: { contains: search } },
+              { content: { contains: search } },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total] = await Promise.all([
+      prisma.newsArticle.findMany({
+        where,
+        orderBy: [{ isFeatured: "desc" }, { publishedAt: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.newsArticle.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((n) => ({
+        id: n.id,
+        slug: n.slug,
+        title: n.title,
+        excerpt: n.excerpt,
+        category: n.category,
+        author: n.author,
+        coverImage: n.coverImage ?? undefined,
+        readingTime: n.readingTime,
+        publishedAt: (n.publishedAt ?? n.createdAt).toISOString(),
+        isFeatured: n.isFeatured,
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  },
+
+  async getPublishedNewsBySlug(slug: string) {
+    const article = await prisma.newsArticle.findFirst({
+      where: { slug, status: "PUBLISHED" },
+    });
+    if (!article) throw new AppError("Article not found", 404);
+    return {
+      ...article,
+      publishedAt: (article.publishedAt ?? article.createdAt).toISOString(),
+    };
+  },
+
+  async listPublicMasterCategories(kind?: string) {
+    return prisma.masterCategory.findMany({
+      where: { isActive: true, ...(kind ? { kind } : {}) },
+      orderBy: [{ kind: "asc" }, { sortOrder: "asc" }, { name: "asc" }],
+    });
+  },
+
+  async listPublicContentSections() {
+    return prisma.contentSection.findMany({
+      where: { isActive: true },
+    });
+  },
+};
+
