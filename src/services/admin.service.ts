@@ -1162,7 +1162,11 @@ export const adminService = {
       dateFilter.gte = new Date(query.from);
     }
     if (query.to && !Number.isNaN(Date.parse(query.to))) {
-      dateFilter.lte = new Date(query.to);
+      const toDate = new Date(query.to);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(query.to.trim())) {
+        toDate.setUTCHours(23, 59, 59, 999);
+      }
+      dateFilter.lte = toDate;
     }
     const hasDate = Object.keys(dateFilter).length > 0;
 
