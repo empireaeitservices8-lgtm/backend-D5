@@ -53,6 +53,13 @@ export const applicationService = {
                 user: { select: { status: true } },
               },
             },
+            certifications: {
+              select: {
+                id: true,
+                name: true,
+                isRequired: true,
+              },
+            },
           },
         });
 
@@ -138,6 +145,72 @@ export const applicationService = {
           resumeFileSizeSnapshot: resume.fileSize,
         };
 
+        const credentialIds = Array.from(new Set(payload.credentialIds ?? []));
+        const hasRequiredCertifications = job.certifications.some(
+          (c) => c.isRequired
+        );
+
+        if (hasRequiredCertifications && credentialIds.length === 0) {
+          throw new AppError(
+            "Please select at least one applicable verified professional licence or credential required for this job.",
+            400
+          );
+        }
+
+        const now = new Date();
+        const selectedCredentials =
+          credentialIds.length > 0
+            ? await tx.credentialDocument.findMany({
+                where: {
+                  id: { in: credentialIds },
+                  jobSeekerId: profile.id,
+                },
+              })
+            : [];
+
+        if (selectedCredentials.length !== credentialIds.length) {
+          throw new AppError(
+            "One or more selected credentials were not found or belong to another account.",
+            400
+          );
+        }
+
+        for (const doc of selectedCredentials) {
+          if (doc.status === "REJECTED") {
+            throw new AppError(
+              `Credential "${doc.title}" was rejected and cannot be submitted.`,
+              400
+            );
+          }
+          if (doc.expiryDate && doc.expiryDate.getTime() < now.getTime()) {
+            throw new AppError(
+              `Credential "${doc.title}" has expired and cannot be submitted.`,
+              400
+            );
+          }
+          if (
+            !doc.storagePath?.trim() ||
+            !doc.fileName?.trim() ||
+            doc.fileSize <= 0 ||
+            !(await privateFileExists(doc.storagePath))
+          ) {
+            throw new AppError(
+              `Credential document for "${doc.title}" is missing or unavailable. Please re-upload it before applying.`,
+              400
+            );
+          }
+        }
+
+        if (
+          hasRequiredCertifications &&
+          !selectedCredentials.some((doc) => doc.status === "VERIFIED")
+        ) {
+          throw new AppError(
+            "At least one verified professional licence or credential is required for this job.",
+            400
+          );
+        }
+
         await entitlementService.consumeApplicationQuota(tx, userId);
 
         const application = await tx.jobApplication.create({
@@ -151,6 +224,24 @@ export const applicationService = {
             resumeFileSizeSnapshot: resumeSnapshot.resumeFileSizeSnapshot,
             coverLetter: payload.coverLetter || null,
             status: "SUBMITTED",
+            ...(selectedCredentials.length > 0
+              ? {
+                  credentials: {
+                    create: selectedCredentials.map((doc) => ({
+                      credentialId: doc.id,
+                      credentialTypeSnapshot: doc.type,
+                      titleSnapshot: doc.title,
+                      issuingAuthoritySnapshot: doc.issuingAuthority,
+                      registrationNumberSnapshot: doc.registrationNumber,
+                      fileNameSnapshot: doc.fileName,
+                      storagePathSnapshot: doc.storagePath,
+                      mimeTypeSnapshot: doc.mimeType,
+                      fileSizeSnapshot: doc.fileSize,
+                      verificationStatusSnapshot: doc.status,
+                    })),
+                  },
+                }
+              : {}),
           },
           include: {
             job: {
@@ -301,6 +392,19 @@ export const applicationService = {
               createdAt: true,
             },
           },
+          credentials: {
+            orderBy: { createdAt: "asc" },
+            select: {
+              id: true,
+              credentialId: true,
+              credentialTypeSnapshot: true,
+              titleSnapshot: true,
+              issuingAuthoritySnapshot: true,
+              registrationNumberSnapshot: true,
+              fileNameSnapshot: true,
+              verificationStatusSnapshot: true,
+            },
+          },
           interviews: {
             orderBy: { scheduledAt: "desc" },
             select: {
@@ -370,6 +474,16 @@ export const applicationService = {
         resumeDownloadUrl: app.resumeFileNameSnapshot
           ? `/api/v1/job-seeker/applications/${app.id}/resume`
           : undefined,
+        submittedCredentials: app.credentials.map((c) => ({
+          id: c.id,
+          credentialId: c.credentialId ?? undefined,
+          type: c.credentialTypeSnapshot,
+          title: c.titleSnapshot,
+          issuingAuthority: c.issuingAuthoritySnapshot,
+          registrationNumber: c.registrationNumberSnapshot,
+          fileName: c.fileNameSnapshot,
+          verificationStatus: c.verificationStatusSnapshot,
+        })),
         status: app.status,
         appliedAt: app.appliedAt.toISOString(),
         updatedAt: app.updatedAt.toISOString(),
@@ -450,6 +564,19 @@ export const applicationService = {
             createdAt: true,
           },
         },
+        credentials: {
+          orderBy: { createdAt: "asc" },
+          select: {
+            id: true,
+            credentialId: true,
+            credentialTypeSnapshot: true,
+            titleSnapshot: true,
+            issuingAuthoritySnapshot: true,
+            registrationNumberSnapshot: true,
+            fileNameSnapshot: true,
+            verificationStatusSnapshot: true,
+          },
+        },
         interviews: {
           orderBy: { scheduledAt: "desc" },
           select: {
@@ -494,6 +621,16 @@ export const applicationService = {
       resumeDownloadUrl: app.resumeFileNameSnapshot
         ? `/api/v1/job-seeker/applications/${app.id}/resume`
         : undefined,
+      submittedCredentials: app.credentials.map((c) => ({
+        id: c.id,
+        credentialId: c.credentialId ?? undefined,
+        type: c.credentialTypeSnapshot,
+        title: c.titleSnapshot,
+        issuingAuthority: c.issuingAuthoritySnapshot,
+        registrationNumber: c.registrationNumberSnapshot,
+        fileName: c.fileNameSnapshot,
+        verificationStatus: c.verificationStatusSnapshot,
+      })),
       status: app.status,
       appliedAt: app.appliedAt.toISOString(),
       updatedAt: app.updatedAt.toISOString(),

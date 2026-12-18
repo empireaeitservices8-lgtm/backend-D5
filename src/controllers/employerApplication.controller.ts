@@ -101,3 +101,28 @@ export const downloadCandidateResume = async (
   }
 };
 
+export const downloadCandidateCredential = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Application ID");
+    const docId = getParamId(req, "docId", "Document ID");
+    const doc = await employerApplicationService.getCandidateCredentialDocument(
+      user.id,
+      id,
+      docId
+    );
+    await streamPrivateFile(res, {
+      ...doc,
+      inline: req.query.preview === "true",
+      missingMessage:
+        "Applicant credential file is not available on the server.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+

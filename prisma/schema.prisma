@@ -246,6 +246,7 @@ model EmployerProfile {
   verificationDocuments EmployerVerificationDocument[]
   sentInvitations       JobInvitation[]
   savedCandidates       SavedCandidate[]
+  savedSearches         SavedTalentSearch[]
 
   @@index([organizationName])
   @@index([state, city])
@@ -830,6 +831,7 @@ model JobApplication {
 
   statusHistory JobApplicationStatusHistory[]
   interviews    Interview[]
+  credentials   JobApplicationCredential[]
 
   @@unique([jobId, jobSeekerId])
   @@index([jobSeekerId, status])
@@ -890,6 +892,22 @@ model SavedCandidate {
   @@unique([employerId, jobSeekerId])
   @@index([employerId, savedAt])
   @@map("saved_candidates")
+}
+
+model SavedTalentSearch {
+  id String @id @default(uuid()) @db.Char(36)
+
+  employerId String @map("employer_id") @db.Char(36)
+  name       String @db.VarChar(150)
+  criteria   Json
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  employer EmployerProfile @relation(fields: [employerId], references: [id], onDelete: Cascade)
+
+  @@index([employerId, updatedAt])
+  @@map("saved_talent_searches")
 }
 
 // ==========================================
@@ -954,12 +972,40 @@ model CredentialDocument {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  jobSeeker  JobSeekerProfile @relation(fields: [jobSeekerId], references: [id], onDelete: Cascade)
-  reviewedBy User?            @relation("CredentialReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  jobSeeker  JobSeekerProfile           @relation(fields: [jobSeekerId], references: [id], onDelete: Cascade)
+  reviewedBy User?                      @relation("CredentialReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  applications JobApplicationCredential[]
 
   @@index([jobSeekerId, status])
   @@index([status, createdAt])
   @@map("credential_documents")
+}
+
+model JobApplicationCredential {
+  id String @id @default(uuid()) @db.Char(36)
+
+  applicationId String  @map("application_id") @db.Char(36)
+  credentialId  String? @map("credential_id") @db.Char(36)
+
+  credentialTypeSnapshot     CredentialType     @map("credential_type_snapshot")
+  titleSnapshot              String             @map("title_snapshot") @db.VarChar(255)
+  issuingAuthoritySnapshot   String             @map("issuing_authority_snapshot") @db.VarChar(255)
+  registrationNumberSnapshot String             @map("registration_number_snapshot") @db.VarChar(120)
+  fileNameSnapshot           String             @map("file_name_snapshot") @db.VarChar(255)
+  storagePathSnapshot        String             @map("storage_path_snapshot") @db.VarChar(500)
+  mimeTypeSnapshot           String             @map("mime_type_snapshot") @db.VarChar(100)
+  fileSizeSnapshot           Int                @map("file_size_snapshot")
+  verificationStatusSnapshot VerificationStatus @map("verification_status_snapshot")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  application JobApplication      @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  credential  CredentialDocument? @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+
+  @@unique([applicationId, credentialId])
+  @@index([applicationId])
+  @@index([credentialId])
+  @@map("job_application_credentials")
 }
 
 model EmployerVerificationDocument {

@@ -262,6 +262,9 @@ export const employerApplicationService = {
             createdAt: true,
           },
         },
+        credentials: {
+          orderBy: { createdAt: "asc" },
+        },
         interviews: {
           orderBy: { scheduledAt: "desc" },
         },
@@ -291,6 +294,18 @@ export const employerApplicationService = {
       resumeDownloadUrl: app.resumeFileNameSnapshot
         ? `/api/v1/employer/applications/${app.id}/resume`
         : undefined,
+      submittedCredentials: app.credentials.map((c) => ({
+        id: c.id,
+        credentialId: c.credentialId ?? undefined,
+        type: c.credentialTypeSnapshot,
+        title: c.titleSnapshot,
+        issuingAuthority: c.issuingAuthoritySnapshot,
+        registrationNumber: c.registrationNumberSnapshot,
+        fileName: c.fileNameSnapshot,
+        fileSize: c.fileSizeSnapshot,
+        verificationStatus: c.verificationStatusSnapshot,
+        downloadUrl: `/api/v1/employer/applications/${app.id}/credentials/${c.id}/download`,
+      })),
       appliedAt: app.appliedAt.toISOString(),
       updatedAt: app.updatedAt.toISOString(),
       candidate: {
@@ -320,7 +335,10 @@ export const employerApplicationService = {
         certifications: app.jobSeeker.certifications,
         registrations: app.jobSeeker.registrations,
         languages: app.jobSeeker.languages,
-        verifiedCredentials: app.jobSeeker.credentials,
+        verifiedCredentials: app.jobSeeker.credentials.map((c) => ({
+          ...c,
+          downloadUrl: `/api/v1/employer/applications/${app.id}/credentials/${c.id}/download`,
+        })),
       },
       statusHistory: app.statusHistory.map((h) => ({
         id: h.id,
@@ -465,6 +483,68 @@ export const employerApplicationService = {
       storagePath,
       fileName,
       mimeType: app.resume?.mimeType || "application/pdf",
+    };
+  },
+
+  async getCandidateCredentialDocument(
+    userId: string,
+    applicationId: string,
+    documentId: string
+  ) {
+    const employer = await getEmployerProfileOrFail(userId);
+
+    const app = await prisma.jobApplication.findFirst({
+      where: {
+        id: applicationId,
+        job: { employerId: employer.id },
+      },
+      select: {
+        id: true,
+        jobSeekerId: true,
+        credentials: {
+          where: {
+            OR: [{ id: documentId }, { credentialId: documentId }],
+          },
+          take: 1,
+        },
+      },
+    });
+
+    if (!app) {
+      throw new AppError("Application not found", 404);
+    }
+
+    const attached = app.credentials[0];
+    if (attached) {
+      return {
+        storagePath: attached.storagePathSnapshot,
+        fileName: attached.fileNameSnapshot,
+        mimeType: attached.mimeTypeSnapshot || "application/pdf",
+      };
+    }
+
+    // Fallback: allow authorized employers to view verified credential documents of their applicants
+    const verifiedDoc = await prisma.credentialDocument.findFirst({
+      where: {
+        id: documentId,
+        jobSeekerId: app.jobSeekerId,
+        status: "VERIFIED",
+      },
+      select: {
+        storagePath: true,
+        fileName: true,
+        mimeType: true,
+      },
+    });
+
+    if (!verifiedDoc) {
+      throw new AppError("Applicant credential document not found", 404);
+    }
+
+    return {
+      storagePath: verifiedDoc.storagePath,
+      fileName: verifiedDoc.fileName,
+      mimeType: verifiedDoc.mimeType || "application/pdf",
     };
   },
 };

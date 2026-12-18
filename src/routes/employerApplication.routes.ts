@@ -5,6 +5,7 @@ import {
   updateEmployerApplicationStatus,
   updateEmployerApplicationNotes,
   downloadCandidateResume,
+  downloadCandidateCredential,
 } from "../controllers/employerApplication.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
@@ -19,6 +20,7 @@ router.use(csrfProtection);
 router.get("/", listEmployerApplications);
 router.get("/:id", getEmployerApplicationById);
 router.get("/:id/resume", downloadCandidateResume);
+router.get("/:id/credentials/:docId/download", downloadCandidateCredential);
 router.patch("/:id/status", updateEmployerApplicationStatus);
 router.patch("/:id/notes", updateEmployerApplicationNotes);
 

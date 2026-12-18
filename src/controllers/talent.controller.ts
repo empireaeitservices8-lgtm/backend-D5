@@ -17,6 +17,94 @@ export const searchEmployerTalent = async (
   }
 };
 
+export const getEmployerTalentProfile = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const jobSeekerId = getParamId(req, "jobSeekerId", "Candidate ID");
+    const data = await talentService.getTalentProfile(user.id, jobSeekerId);
+    sendSuccess(res, "Candidate profile retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listEmployerSavedSearches = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const data = await talentService.listSavedSearches(user.id);
+    sendSuccess(res, "Saved searches retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createEmployerSavedSearch = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const data = await talentService.createSavedSearch(user.id, req.body);
+    sendSuccess(res, "Saved search created", data, 201);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateEmployerSavedSearch = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Saved search ID");
+    const data = await talentService.updateSavedSearch(user.id, id, req.body);
+    sendSuccess(res, "Saved search updated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteEmployerSavedSearch = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Saved search ID");
+    await talentService.deleteSavedSearch(user.id, id);
+    sendSuccess(res, "Saved search deleted", null);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const executeEmployerSavedSearch = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Saved search ID");
+    const data = await talentService.executeSavedSearch(user.id, id, req.query);
+    sendSuccess(res, "Saved search executed", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const listSavedCandidates = async (
   req: Request,
   res: Response,

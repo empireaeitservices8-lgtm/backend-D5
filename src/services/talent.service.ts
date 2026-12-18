@@ -1,29 +1,66 @@
 import { z } from "zod";
 import { prisma } from "../config/database";
+import { env } from "../config/env";
 import { Prisma } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
 import { entitlementService } from "./entitlement.service";
 import { createNotification } from "./notification.service";
 
-const talentSearchQuerySchema = z.object({
-  search: z.string().trim().optional(),
-  specialty: z.string().trim().optional(),
-  location: z.string().trim().optional(),
-  qualification: z.string().trim().optional(),
-  skill: z.string().trim().optional(),
-  availability: z.string().trim().optional(),
-  minExperience: z.coerce.number().int().min(0).optional(),
+const talentSortEnum = z.enum([
+  "VERIFIED_FIRST",
+  "EXPERIENCE_DESC",
+  "EXPERIENCE_ASC",
+  "RECENT",
+]);
+
+const talentSearchCriteriaSchema = z.object({
+  search: z.string().trim().max(150).optional(),
+  specialty: z.string().trim().max(150).optional(),
+  location: z.string().trim().max(150).optional(),
+  qualification: z.string().trim().max(150).optional(),
+  skill: z.string().trim().max(150).optional(),
+  availability: z.string().trim().max(100).optional(),
+  minExperience: z.coerce.number().int().min(0).max(70).optional(),
+  maxExperience: z.coerce.number().int().min(0).max(70).optional(),
+  minRating: z.coerce.number().min(0).max(5).optional(),
   verifiedOnly: z
-    .enum(["true", "false"])
+    .union([z.boolean(), z.enum(["true", "false"])])
     .optional()
-    .transform((v) => v === "true"),
+    .transform((v) => v === true || v === "true"),
   openToWorkOnly: z
-    .enum(["true", "false"])
+    .union([z.boolean(), z.enum(["true", "false"])])
     .optional()
-    .transform((v) => v === "true"),
+    .transform((v) => v === true || v === "true"),
+  sort: talentSortEnum.optional().default("VERIFIED_FIRST"),
+});
+
+const talentSearchQuerySchema = talentSearchCriteriaSchema.extend({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(12),
 });
+
+const createSavedSearchSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, "Saved search name must be at least 2 characters")
+    .max(150, "Saved search name must not exceed 150 characters"),
+  criteria: talentSearchCriteriaSchema,
+});
+
+const updateSavedSearchSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, "Saved search name must be at least 2 characters")
+      .max(150, "Saved search name must not exceed 150 characters")
+      .optional(),
+    criteria: talentSearchCriteriaSchema.optional(),
+  })
+  .refine((v) => v.name !== undefined || v.criteria !== undefined, {
+    message: "Provide name or criteria to update",
+  });
 
 const sendInvitationSchema = z.object({
   jobId: z.string().uuid("Valid job ID is required"),
@@ -59,10 +96,27 @@ const saveCandidateSchema = z.object({
 async function getEmployerOrFail(userId: string) {
   const employer = await prisma.employerProfile.findUnique({
     where: { userId },
-    include: { user: { select: { fullName: true } } },
+    include: { user: { select: { fullName: true, status: true } } },
   });
   if (!employer) throw new AppError("Employer profile not found", 404);
   return employer;
+}
+
+const eligibleTalentBaseConditions: Prisma.JobSeekerProfileWhereInput[] = [
+  { visibleToEmployers: true },
+  { verificationStatus: "VERIFIED" },
+  { user: { status: "ACTIVE", role: "JOB_SEEKER" } },
+];
+
+function buildTalentPortfolioSubscriptionFilter(now = new Date()): Prisma.SubscriptionWhereInput {
+  return {
+    status: "ACTIVE",
+    revokedAt: null,
+    startsAt: { lte: now },
+    endsAt: { gt: now },
+    portfolioAccessSnapshot: true,
+    ...(env.NODE_ENV === "production" ? { isTestSubscription: false } : {}),
+  };
 }
 
 async function getJobSeekerOrFail(userId: string) {
@@ -148,23 +202,44 @@ export const talentService = {
       skill,
       availability,
       minExperience,
+      maxExperience,
+      minRating,
       verifiedOnly,
       openToWorkOnly,
+      sort,
       page,
       limit,
     } = talentSearchQuerySchema.parse(query);
 
+    // Genuine candidate rating records do not exist before Phase 6; never fabricate ratings.
+    if (minRating !== undefined && minRating > 0) {
+      return {
+        items: [],
+        total: 0,
+        page,
+        limit,
+        totalPages: 0,
+        ratingFilterSupported: false,
+        ratingFilterNote:
+          "Candidate rating filter (4+ stars) requires verified rating records and is deferred to Phase 6.",
+      };
+    }
+
     const conditions: Prisma.JobSeekerProfileWhereInput[] = [
-      { visibleToEmployers: true },
-      { user: { status: "ACTIVE", role: "JOB_SEEKER" } },
+      ...eligibleTalentBaseConditions,
     ];
 
     if (verifiedOnly) conditions.push({ verificationStatus: "VERIFIED" });
     if (openToWorkOnly) conditions.push({ openToWork: true });
     if (specialty) conditions.push({ specialty: { contains: specialty } });
     if (availability) conditions.push({ availability: { contains: availability } });
-    if (minExperience !== undefined) {
-      conditions.push({ experienceYears: { gte: minExperience } });
+    if (minExperience !== undefined || maxExperience !== undefined) {
+      conditions.push({
+        experienceYears: {
+          ...(minExperience !== undefined ? { gte: minExperience } : {}),
+          ...(maxExperience !== undefined ? { lte: maxExperience } : {}),
+        },
+      });
     }
     if (location) {
       conditions.push({
@@ -194,21 +269,43 @@ export const talentService = {
           { specialty: { contains: search } },
           { professionalSummary: { contains: search } },
           { skills: { some: { name: { contains: search } } } },
+          { education: { some: { degree: { contains: search } } } },
         ],
       });
     }
 
+    const orderBy: Prisma.JobSeekerProfileOrderByWithRelationInput[] =
+      sort === "EXPERIENCE_ASC"
+        ? [{ experienceYears: "asc" }, { updatedAt: "desc" }]
+        : sort === "RECENT"
+          ? [{ updatedAt: "desc" }]
+          : sort === "EXPERIENCE_DESC"
+            ? [{ experienceYears: "desc" }, { updatedAt: "desc" }]
+            : [{ verificationStatus: "desc" }, { experienceYears: "desc" }];
+
+    const now = new Date();
+    const portfolioFilter = buildTalentPortfolioSubscriptionFilter(now);
     const where: Prisma.JobSeekerProfileWhereInput = { AND: conditions };
 
     const [rows, total, savedRows] = await Promise.all([
       prisma.jobSeekerProfile.findMany({
         where,
-        orderBy: [{ verificationStatus: "desc" }, { experienceYears: "desc" }],
+        orderBy,
         skip: (page - 1) * limit,
         take: limit,
         include: {
           user: {
-            select: { id: true, fullName: true, email: true, phone: true },
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              subscriptions: {
+                where: portfolioFilter,
+                take: 1,
+                select: { id: true },
+              },
+            },
           },
           education: { orderBy: { graduationYear: "desc" } },
           skills: true,
@@ -239,6 +336,7 @@ export const talentService = {
         availability: p.availability ?? "",
         openToWork: p.openToWork,
         isVerified: p.verificationStatus === "VERIFIED",
+        hasPublicPortfolio: p.user.subscriptions.length > 0,
         skills: p.skills.map((s) => s.name),
         summary: p.professionalSummary ?? "",
         isSaved: savedSet.has(p.id),
@@ -247,7 +345,258 @@ export const talentService = {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      ratingFilterSupported: false,
+      ratingFilterNote:
+        "Rating filter (4+ stars) will activate once verified candidate ratings are collected in Phase 6.",
     };
+  },
+
+  async getTalentProfile(userId: string, jobSeekerId: string) {
+    const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
+
+    const now = new Date();
+    const portfolioFilter = buildTalentPortfolioSubscriptionFilter(now);
+
+    const [profile, savedRow] = await Promise.all([
+      prisma.jobSeekerProfile.findFirst({
+        where: {
+          AND: [{ id: jobSeekerId }, ...eligibleTalentBaseConditions],
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              subscriptions: {
+                where: portfolioFilter,
+                take: 1,
+                select: { id: true },
+              },
+            },
+          },
+          education: { orderBy: { graduationYear: "desc" } },
+          workExperience: { orderBy: { startDate: "desc" } },
+          certifications: true,
+          languages: true,
+          skills: true,
+          credentials: {
+            where: { status: "VERIFIED" },
+            select: {
+              id: true,
+              type: true,
+              title: true,
+              issuingAuthority: true,
+              registrationNumber: true,
+              verifiedAt: true,
+            },
+          },
+        },
+      }),
+      prisma.savedCandidate.findUnique({
+        where: {
+          employerId_jobSeekerId: {
+            employerId: employer.id,
+            jobSeekerId,
+          },
+        },
+        select: { id: true },
+      }),
+    ]);
+
+    if (!profile) {
+      throw new AppError("Candidate profile not found or unavailable", 404);
+    }
+
+    return {
+      id: profile.id,
+      userId: profile.userId,
+      fullName: profile.user.fullName,
+      email: profile.showContactDetails ? profile.user.email : undefined,
+      phone: profile.showContactDetails
+        ? (profile.user.phone ?? undefined)
+        : undefined,
+      profileImage: profile.profileImage ?? "",
+      designation: profile.designation ?? "Healthcare Professional",
+      specialty: profile.specialty ?? "General",
+      qualification:
+        profile.education.map((e) => e.degree).join(", ") ||
+        "Healthcare Qualification",
+      experienceYears: profile.experienceYears,
+      location: [profile.city, profile.state, profile.country]
+        .filter(Boolean)
+        .join(", "),
+      preferredLocation: profile.preferredLocation ?? "",
+      preferredJobType: profile.preferredJobType ?? "",
+      availability: profile.availability ?? "",
+      openToWork: profile.openToWork,
+      willingToRelocate: profile.willingToRelocate,
+      isVerified: profile.verificationStatus === "VERIFIED",
+      hasPublicPortfolio: profile.user.subscriptions.length > 0,
+      isSaved: Boolean(savedRow),
+      summary: profile.professionalSummary ?? "",
+      skills: profile.skills.map((s) => s.name),
+      languages: profile.languages.map((l) => l.language),
+      education: profile.education,
+      workExperience: profile.workExperience.map((w) => ({
+        id: w.id,
+        designation: w.designation,
+        organization: w.organization,
+        startDate: w.startDate.toISOString().slice(0, 10),
+        endDate: w.endDate ? w.endDate.toISOString().slice(0, 10) : undefined,
+        currentlyWorking: w.currentlyWorking,
+        responsibilities: w.responsibilities ?? "",
+      })),
+      certifications: profile.certifications,
+      verifiedCredentials: profile.credentials,
+    };
+  },
+
+  async listSavedSearches(userId: string) {
+    const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
+
+    const rows = await prisma.savedTalentSearch.findMany({
+      where: { employerId: employer.id },
+      orderBy: { updatedAt: "desc" },
+    });
+
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      criteria: r.criteria as Record<string, unknown>,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+  },
+
+  async createSavedSearch(userId: string, body: unknown) {
+    const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
+    const payload = createSavedSearchSchema.parse(body);
+
+    const count = await prisma.savedTalentSearch.count({
+      where: { employerId: employer.id },
+    });
+    if (count >= 50) {
+      throw new AppError("Maximum limit of 50 saved searches reached", 400);
+    }
+
+    const created = await prisma.savedTalentSearch.create({
+      data: {
+        employerId: employer.id,
+        name: payload.name,
+        criteria: payload.criteria as Prisma.InputJsonValue,
+      },
+    });
+
+    return {
+      id: created.id,
+      name: created.name,
+      criteria: created.criteria as Record<string, unknown>,
+      createdAt: created.createdAt.toISOString(),
+      updatedAt: created.updatedAt.toISOString(),
+    };
+  },
+
+  async updateSavedSearch(userId: string, searchId: string, body: unknown) {
+    const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
+    const payload = updateSavedSearchSchema.parse(body);
+
+    const existing = await prisma.savedTalentSearch.findFirst({
+      where: { id: searchId, employerId: employer.id },
+    });
+    if (!existing) {
+      throw new AppError("Saved search not found", 404);
+    }
+
+    const updated = await prisma.savedTalentSearch.update({
+      where: { id: existing.id },
+      data: {
+        ...(payload.name !== undefined ? { name: payload.name } : {}),
+        ...(payload.criteria !== undefined
+          ? { criteria: payload.criteria as Prisma.InputJsonValue }
+          : {}),
+      },
+    });
+
+    return {
+      id: updated.id,
+      name: updated.name,
+      criteria: updated.criteria as Record<string, unknown>,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
+    };
+  },
+
+  async deleteSavedSearch(userId: string, searchId: string) {
+    const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
+
+    const deleted = await prisma.savedTalentSearch.deleteMany({
+      where: { id: searchId, employerId: employer.id },
+    });
+    if (deleted.count === 0) {
+      throw new AppError("Saved search not found", 404);
+    }
+  },
+
+  async executeSavedSearch(userId: string, searchId: string, query: unknown) {
+    const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
+
+    const saved = await prisma.savedTalentSearch.findFirst({
+      where: { id: searchId, employerId: employer.id },
+    });
+    if (!saved) {
+      throw new AppError("Saved search not found", 404);
+    }
+
+    const savedCriteria =
+      saved.criteria && typeof saved.criteria === "object"
+        ? (saved.criteria as Record<string, unknown>)
+        : {};
+    const overrideObj =
+      query && typeof query === "object" ? (query as Record<string, unknown>) : {};
+
+    return this.searchTalent(userId, {
+      ...savedCriteria,
+      ...(overrideObj.page !== undefined ? { page: overrideObj.page } : {}),
+      ...(overrideObj.limit !== undefined ? { limit: overrideObj.limit } : {}),
+    });
   },
 
   async listSavedCandidates(userId: string) {
@@ -305,9 +654,7 @@ export const talentService = {
 
     const candidate = await prisma.jobSeekerProfile.findFirst({
       where: {
-        id: jobSeekerId,
-        visibleToEmployers: true,
-        user: { status: "ACTIVE" },
+        AND: [{ id: jobSeekerId }, ...eligibleTalentBaseConditions],
       },
       select: { id: true },
     });
@@ -344,6 +691,15 @@ export const talentService = {
   async sendInvitation(userId: string, body: unknown) {
     const payload = sendInvitationSchema.parse(body);
     const employer = await getEmployerOrFail(userId);
+    if (
+      employer.user.status !== "ACTIVE" ||
+      employer.verificationStatus !== "VERIFIED"
+    ) {
+      throw new AppError(
+        "Your organization must be verified and active before inviting candidates.",
+        403
+      );
+    }
 
     return prisma.$transaction(async (tx) => {
       const job = await tx.job.findFirst({
@@ -368,9 +724,7 @@ export const talentService = {
 
       const candidate = await tx.jobSeekerProfile.findFirst({
         where: {
-          id: payload.jobSeekerId,
-          visibleToEmployers: true,
-          user: { status: "ACTIVE" },
+          AND: [{ id: payload.jobSeekerId }, ...eligibleTalentBaseConditions],
         },
         select: { id: true, userId: true },
       });
@@ -378,17 +732,35 @@ export const talentService = {
         throw new AppError("Candidate not found or unavailable", 404);
       }
 
-      const existingPending = await tx.jobInvitation.findFirst({
+      const existingApplication = await tx.jobApplication.findUnique({
+        where: {
+          jobId_jobSeekerId: {
+            jobId: job.id,
+            jobSeekerId: candidate.id,
+          },
+        },
+        select: { id: true },
+      });
+      if (existingApplication) {
+        throw new AppError(
+          "Candidate has already applied for this job.",
+          409
+        );
+      }
+
+      const existingActiveInvite = await tx.jobInvitation.findFirst({
         where: {
           jobId: job.id,
           jobSeekerId: candidate.id,
-          status: "PENDING",
-          expiresAt: { gt: new Date() },
+          OR: [
+            { status: "PENDING", expiresAt: { gt: new Date() } },
+            { status: "ACCEPTED" },
+          ],
         },
       });
-      if (existingPending) {
+      if (existingActiveInvite) {
         throw new AppError(
-          "An active invitation has already been sent for this job",
+          "An active or accepted invitation already exists for this job",
           409
         );
       }
@@ -473,7 +845,7 @@ export const talentService = {
         : {}),
     };
 
-    const [rows, total, unreadCount] = await Promise.all([
+    const [rows, total, unreadCount, existingApps] = await Promise.all([
       prisma.jobInvitation.findMany({
         where,
         orderBy: { createdAt: "desc" },
@@ -488,10 +860,19 @@ export const talentService = {
       prisma.jobInvitation.count({
         where: { jobSeekerId: profile.id, isRead: false },
       }),
+      prisma.jobApplication.findMany({
+        where: { jobSeekerId: profile.id },
+        select: { jobId: true },
+      }),
     ]);
 
+    const appliedJobIds = new Set(existingApps.map((a) => a.jobId));
+
     return {
-      invitations: rows.map(formatInvitation),
+      invitations: rows.map((inv) => ({
+        ...formatInvitation(inv),
+        hasApplied: appliedJobIds.has(inv.jobId),
+      })),
       total,
       page,
       limit,
@@ -510,7 +891,16 @@ export const talentService = {
       },
     });
     if (!inv) throw new AppError("Invitation not found", 404);
-    return formatInvitation(inv);
+    const applied = await prisma.jobApplication.findUnique({
+      where: {
+        jobId_jobSeekerId: { jobId: inv.jobId, jobSeekerId: profile.id },
+      },
+      select: { id: true },
+    });
+    return {
+      ...formatInvitation(inv),
+      hasApplied: Boolean(applied),
+    };
   },
 
   async respondToInvitation(

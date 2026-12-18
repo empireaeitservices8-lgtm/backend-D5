@@ -13,6 +13,11 @@ export const applyJobSchema = z.object({
       error: "Please select or upload a resume before submitting your application.",
     })
     .uuid("Please select or upload a resume before submitting your application."),
+  credentialIds: z
+    .array(z.string().uuid("Valid credential ID is required"))
+    .max(10, "You can attach up to 10 credentials per application")
+    .optional()
+    .default([]),
 });
 
 export const jobSeekerApplicationsQuerySchema = z.object({
