@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  mandatoryDesignationSchema,
+  nullableOptionalPhoneSchema,
+  optionalDesignationSchema,
+  personalNameSchema,
+} from "./common.validator";
 
 const optionalText = (max: number) =>
   z.string()
@@ -32,7 +38,7 @@ export const educationSchema = z.object({
 export const workExperienceSchema = z.object({
   id: recordId,
   organization: z.string().trim().min(1).max(255),
-  designation: z.string().trim().min(1).max(150),
+  designation: mandatoryDesignationSchema,
   startDate: dateSchema,
   endDate: optionalDateSchema,
   currentlyWorking: z.boolean(),
@@ -118,20 +124,15 @@ export const careerPreferencesSchema = z.object({
 });
 
 export const updateProfileSchema = z.object({
-  fullName: z.string().trim().min(2).max(150).optional(),
+  fullName: personalNameSchema.optional(),
 
-  phone: z.string()
-    .trim()
-    .max(20)
-    .regex(/^(?:\+?[0-9\s()-]{7,20})?$/, "Invalid phone number")
-    .nullable()
-    .optional(),
+  phone: nullableOptionalPhoneSchema,
 
   city: optionalText(100),
   state: optionalText(100),
   country: z.string().trim().min(1).max(100).optional(),
 
-  designation: optionalText(150),
+  designation: optionalDesignationSchema,
   specialty: optionalText(150),
 
   experienceYears: z.coerce

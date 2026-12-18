@@ -21,6 +21,7 @@ import { adminService } from "../src/services/admin.service";
 import { authService } from "../src/services/auth.service";
 import { jobSeekerJobService } from "../src/services/jobSeekerJob.service";
 import { employerApplicationService } from "../src/services/employerApplication.service";
+import { savePrivateFile } from "../src/utils/storage";
 import { hashPassword } from "../src/utils/password";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -117,8 +118,8 @@ async function run() {
     jobIds.push(j.id);
   }
 
-  const makeSeeker = async (tag: string) =>
-    prisma.user.create({
+  const makeSeeker = async (tag: string) => {
+    const u = await prisma.user.create({
       data: {
         fullName: `Seeker ${tag}`,
         email: `iso_js_${tag}_${Date.now()}@test.local`,
@@ -140,6 +141,26 @@ async function run() {
       },
       include: { jobSeekerProfile: true },
     });
+    const stored = await savePrivateFile({
+      folder: "resumes",
+      ownerId: u.jobSeekerProfile!.id,
+      originalName: "cv.pdf",
+      buffer: Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"),
+      extension: "pdf",
+    });
+    const resRow = await prisma.resume.create({
+      data: {
+        jobSeekerId: u.jobSeekerProfile!.id,
+        name: "Default CV",
+        fileName: stored.safeFileName,
+        storagePath: stored.storagePath,
+        mimeType: "application/pdf",
+        fileSize: 40,
+        isDefault: true,
+      },
+    });
+    return { ...u, defaultResumeId: resRow.id };
+  };
 
   const js1 = await makeSeeker("conc");
   const js2 = await makeSeeker("edge");
@@ -166,7 +187,10 @@ async function run() {
   );
   let blockedApply = false;
   try {
-    await applicationService.applyForJob(js1.id, { jobId: jobIds[0] });
+    await applicationService.applyForJob(js1.id, {
+      jobId: jobIds[0],
+      resumeId: js1.defaultResumeId,
+    });
   } catch (e: unknown) {
     blockedApply = (e as { statusCode?: number }).statusCode === 403;
   }
@@ -178,7 +202,12 @@ async function run() {
   // TEST 2: 15 concurrent applications on a 10-application plan -> 10 succeed, 5 rejected
   await billingService.testCheckout(js1.id, { planId: basicPlan.id, mode: "NEW" });
   const concSettled = await Promise.allSettled(
-    jobIds.map((jobId) => applicationService.applyForJob(js1.id, { jobId }))
+    jobIds.map((jobId) =>
+      applicationService.applyForJob(js1.id, {
+        jobId,
+        resumeId: js1.defaultResumeId,
+      })
+    )
   );
   const concSucceeded = concSettled.filter((r) => r.status === "fulfilled").length;
   const concFailed = concSettled.filter((r) => r.status === "rejected").length;
@@ -198,10 +227,16 @@ async function run() {
 
   // TEST 3: Duplicate / failed applications do not consume quota, withdrawal keeps applicationsUsed=1
   await billingService.testCheckout(js2.id, { planId: basicPlan.id, mode: "NEW" });
-  const appA = await applicationService.applyForJob(js2.id, { jobId: jobIds[0] });
+  const appA = await applicationService.applyForJob(js2.id, {
+    jobId: jobIds[0],
+    resumeId: js2.defaultResumeId,
+  });
   let dupRejected = false;
   try {
-    await applicationService.applyForJob(js2.id, { jobId: jobIds[0] });
+    await applicationService.applyForJob(js2.id, {
+      jobId: jobIds[0],
+      resumeId: js2.defaultResumeId,
+    });
   } catch (e: unknown) {
     dupRejected = (e as { statusCode?: number }).statusCode === 409;
   }
@@ -227,7 +262,10 @@ async function run() {
   // TEST 4: Unlimited plan
   await billingService.testCheckout(js3.id, { planId: premiumPlan.id, mode: "NEW" });
   for (let i = 0; i < 12; i++) {
-    await applicationService.applyForJob(js3.id, { jobId: jobIds[i] });
+    await applicationService.applyForJob(js3.id, {
+      jobId: jobIds[i],
+      resumeId: js3.defaultResumeId,
+    });
   }
   const js3Ent = await entitlementService.getEffectiveEntitlements(js3.id);
   assert(
@@ -374,7 +412,10 @@ async function run() {
   });
   let expiredApplyBlocked = false;
   try {
-    await applicationService.applyForJob(js2.id, { jobId: jobIds[4] });
+    await applicationService.applyForJob(js2.id, {
+      jobId: jobIds[4],
+      resumeId: js2.defaultResumeId,
+    });
   } catch (e: unknown) {
     expiredApplyBlocked = (e as { statusCode?: number }).statusCode === 403;
   }

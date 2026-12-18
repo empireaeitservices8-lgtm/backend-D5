@@ -8,7 +8,11 @@ export const applyJobSchema = z.object({
     .max(2000, "Cover letter must not exceed 2000 characters")
     .optional()
     .default(""),
-  resumeId: z.string().uuid("Invalid resume ID").optional(),
+  resumeId: z
+    .string({
+      error: "Please select or upload a resume before submitting your application.",
+    })
+    .uuid("Please select or upload a resume before submitting your application."),
 });
 
 export const jobSeekerApplicationsQuerySchema = z.object({

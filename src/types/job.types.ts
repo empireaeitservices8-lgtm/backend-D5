@@ -198,6 +198,8 @@ export interface PaginatedJobResponse<T> {
 // ==========================================
 
 export type JobStatusAction =
+  | "SUBMIT"
+  | "WITHDRAW"
   | "PUBLISH"
   | "PAUSE"
   | "REOPEN"
@@ -211,6 +213,8 @@ export type JobStatusAction =
 export interface EmployerJobStatistics {
   totalJobs: number;
   draftJobs: number;
+  pendingApprovalJobs: number;
+  rejectedJobs: number;
   publishedJobs: number;
   pausedJobs: number;
   closedJobs: number;

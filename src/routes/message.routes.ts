@@ -10,6 +10,9 @@ import {
   markAllConversationsRead,
   checkEmployerMessagingEligibility,
   listShortlistedCandidatesForMessages,
+  blockConversationParticipant,
+  unblockConversationParticipant,
+  reportConversationParticipant,
 } from "../controllers/message.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
@@ -39,6 +42,9 @@ router.get("/:id", getConversationDetails);
 router.get("/:id/messages", getConversationMessages);
 router.post("/:id/messages", sendConversationMessage);
 router.patch("/:id/read", markConversationRead);
+router.post("/:id/block", blockConversationParticipant);
+router.delete("/:id/block", unblockConversationParticipant);
+router.post("/:id/report", reportConversationParticipant);
 
 export default router;
 

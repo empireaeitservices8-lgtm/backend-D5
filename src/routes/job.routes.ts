@@ -7,6 +7,9 @@ import {
   getEmployerJobById,
   updateJob,
   deleteJob,
+  submitJob,
+  withdrawJobSubmission,
+  getEmployerJobModerationLogs,
   publishJob,
   pauseJob,
   reopenJob,
@@ -93,7 +96,28 @@ router.delete(
 // JOB STATUS MANAGEMENT
 // ==========================================
 
-// Publish job
+// Submit job for Admin approval
+
+router.post(
+  "/:id/submit",
+  submitJob
+);
+
+// Withdraw pending job submission
+
+router.post(
+  "/:id/withdraw",
+  withdrawJobSubmission
+);
+
+// Moderation history for owned job
+
+router.get(
+  "/:id/moderation-logs",
+  getEmployerJobModerationLogs
+);
+
+// Legacy publish alias (routes safely to Admin approval submission)
 
 router.patch(
   "/:id/publish",

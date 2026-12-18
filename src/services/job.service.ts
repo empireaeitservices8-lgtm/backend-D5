@@ -1,5 +1,5 @@
 
-import { jobRepository } from "../repositories/job.repository";
+import { jobInclude, jobRepository } from "../repositories/job.repository";
 
 import type {
   JobWithRelations,
@@ -15,14 +15,18 @@ import {
 import type {
   JobStatus,
 } from "../generated/prisma/client";
+import type { Prisma } from "../generated/prisma/client";
 
 import type {
   JobStatusAction,
+  UpdateJobInput,
 } from "../types/job.types";
 
 import { AppError } from "../utils/AppError";
 import { prisma } from "../config/database";
 import { entitlementService } from "./entitlement.service";
+import { createNotification } from "./notification.service";
+import { recordAuditLog } from "./audit.service";
 
 // ==========================================
 // HELPER: FORMAT DATE
@@ -323,6 +327,18 @@ const formatJob = (
     postedAt:
       formatDate(job.publishedAt),
 
+    submittedAt:
+      formatDate(job.submittedAt),
+
+    reviewedAt:
+      formatDate(job.reviewedAt),
+
+    rejectionReason:
+      job.rejectionReason ?? null,
+
+    approvalType:
+      job.approvalType ?? null,
+
     closedAt:
       formatDate(job.closedAt),
 
@@ -340,18 +356,28 @@ const formatJob = (
     actions: {
       canEdit: [
         "DRAFT",
+        "REJECTED",
         "PUBLISHED",
         "PAUSED",
       ].includes(effectiveStatus),
 
+      canSubmit:
+        effectiveStatus === "DRAFT" ||
+        effectiveStatus === "REJECTED",
+
+      canWithdraw:
+        effectiveStatus === "PENDING_APPROVAL",
+
       canPublish:
-        effectiveStatus === "DRAFT",
+        effectiveStatus === "DRAFT" ||
+        effectiveStatus === "REJECTED",
 
       canPause:
         effectiveStatus === "PUBLISHED",
 
       canReopen:
-        effectiveStatus === "PAUSED",
+        effectiveStatus === "PAUSED" &&
+        job.publishedAt !== null,
 
       canClose: [
         "PUBLISHED",
@@ -360,6 +386,8 @@ const formatJob = (
 
       canArchive: [
         "DRAFT",
+        "PENDING_APPROVAL",
+        "REJECTED",
         "PAUSED",
         "CLOSED",
         "EXPIRED",
@@ -573,21 +601,161 @@ const validateEmployerPublishingEligibility = (
     "REJECTED"
   ) {
     throw new AppError(
-      "Your organization verification was rejected. Contact support before publishing jobs.",
+      "Your organization verification was rejected. Contact support or submit updated verification documents before submitting jobs.",
       403
     );
   }
 
-  // During development, active employers
-  // with PENDING or UNDER_REVIEW status
-  // are allowed to publish jobs.
-  //
-  // Before production, enforce VERIFIED
-  // status if required by business policy.
-  //
-  // Subscription and job posting limits
-  // will be integrated later.
+  if (
+    employer.verificationStatus !==
+    "VERIFIED"
+  ) {
+    throw new AppError(
+      "Your organization must be verified by administration before submitting or publishing jobs. You can save drafts in the meantime.",
+      403
+    );
+  }
 };
+
+const normStr = (v: string | null | undefined) =>
+  (v ?? "").trim().replace(/\s+/g, " ");
+
+const normNum = (v: unknown) =>
+  v === null || v === undefined ? null : Number(v);
+
+const hasMaterialJobChange = (
+  existing: JobWithRelations,
+  input: UpdateJobInput
+): boolean => {
+  if (
+    input.title !== undefined &&
+    normStr(input.title) !== normStr(existing.title)
+  ) {
+    return true;
+  }
+  if (
+    input.description !== undefined &&
+    input.description.trim() !== existing.description.trim()
+  ) {
+    return true;
+  }
+  if (
+    input.specialty !== undefined &&
+    normStr(input.specialty) !== normStr(existing.specialty)
+  ) {
+    return true;
+  }
+  if (
+    input.jobType !== undefined &&
+    input.jobType !== existing.jobType
+  ) {
+    return true;
+  }
+  if (
+    (input.country !== undefined &&
+      normStr(input.country) !== normStr(existing.country)) ||
+    (input.state !== undefined &&
+      normStr(input.state) !== normStr(existing.state)) ||
+    (input.city !== undefined &&
+      normStr(input.city) !== normStr(existing.city)) ||
+    (input.address !== undefined &&
+      normStr(input.address) !== normStr(existing.address))
+  ) {
+    return true;
+  }
+  if (
+    (input.salaryMin !== undefined &&
+      normNum(input.salaryMin) !== normNum(existing.salaryMin)) ||
+    (input.salaryMax !== undefined &&
+      normNum(input.salaryMax) !== normNum(existing.salaryMax)) ||
+    (input.salaryPeriod !== undefined &&
+      input.salaryPeriod !== existing.salaryPeriod) ||
+    (input.currency !== undefined &&
+      normStr(input.currency).toUpperCase() !== existing.currency.toUpperCase())
+  ) {
+    return true;
+  }
+  if (input.qualifications !== undefined) {
+    const prevQ = existing.qualifications.map((q) =>
+      `${normStr(q.qualification)}:${q.isRequired}`
+    );
+    const nextQ = input.qualifications.map((q) =>
+      `${normStr(q.qualification)}:${q.isRequired ?? true}`
+    );
+    if (JSON.stringify(prevQ) !== JSON.stringify(nextQ)) return true;
+  }
+  if (input.responsibilities !== undefined) {
+    const prevR = existing.responsibilities.map((r) => normStr(r.description));
+    const nextR = input.responsibilities.map((r) => normStr(r.description));
+    if (JSON.stringify(prevR) !== JSON.stringify(nextR)) return true;
+  }
+  if (input.certifications !== undefined) {
+    const prevC = existing.certifications.map((c) =>
+      `${normStr(c.name)}:${c.isRequired}`
+    );
+    const nextC = input.certifications.map((c) =>
+      `${normStr(c.name)}:${c.isRequired ?? true}`
+    );
+    if (JSON.stringify(prevC) !== JSON.stringify(nextC)) return true;
+  }
+  if (input.skills !== undefined) {
+    const prevS = existing.skills.map((s) =>
+      `${normStr(s.name)}:${s.isRequired}`
+    );
+    const nextS = input.skills.map((s) =>
+      `${normStr(s.name)}:${s.isRequired ?? true}`
+    );
+    if (JSON.stringify(prevS) !== JSON.stringify(nextS)) return true;
+  }
+  return false;
+};
+
+async function notifyAdminsPendingJob(
+  tx: Prisma.TransactionClient,
+  job: { id: string; title: string; organizationName: string },
+  kind: "SUBMITTED" | "RESUBMITTED" | "MATERIAL_EDIT"
+) {
+  const admins = await tx.user.findMany({
+    where: { role: "ADMIN", status: "ACTIVE" },
+    select: { id: true },
+  });
+  const title =
+    kind === "MATERIAL_EDIT"
+      ? "Material Job Edit Pending Approval"
+      : kind === "RESUBMITTED"
+        ? "Job Resubmitted for Approval"
+        : "New Job Pending Approval";
+  const message =
+    kind === "MATERIAL_EDIT"
+      ? `${job.organizationName} updated "${job.title}" and requires Admin reapproval.`
+      : kind === "RESUBMITTED"
+        ? `${job.organizationName} corrected and resubmitted "${job.title}" for approval.`
+        : `${job.organizationName} submitted "${job.title}" for Admin approval.`;
+
+  for (const admin of admins) {
+    const recentDup = await tx.notification.findFirst({
+      where: {
+        userId: admin.id,
+        entityType: "Job",
+        entityId: job.id,
+        title,
+        isRead: false,
+      },
+      select: { id: true },
+    });
+    if (recentDup) continue;
+
+    await createNotification(tx, {
+      userId: admin.id,
+      type: "JOB_MODERATION",
+      title,
+      message,
+      link: "/admin/jobs?status=PENDING_APPROVAL",
+      entityType: "Job",
+      entityId: job.id,
+    });
+  }
+}
 
 // ==========================================
 // ALLOWED JOB STATUS TRANSITIONS
@@ -600,9 +768,19 @@ const allowedTransitions: Record<
     to: JobStatus;
   }
 > = {
+  SUBMIT: {
+    from: ["DRAFT", "REJECTED"],
+    to: "PENDING_APPROVAL",
+  },
+
+  WITHDRAW: {
+    from: ["PENDING_APPROVAL"],
+    to: "DRAFT",
+  },
+
   PUBLISH: {
-    from: ["DRAFT"],
-    to: "PUBLISHED",
+    from: ["DRAFT", "REJECTED"],
+    to: "PENDING_APPROVAL",
   },
 
   PAUSE: {
@@ -626,6 +804,8 @@ const allowedTransitions: Record<
   ARCHIVE: {
     from: [
       "DRAFT",
+      "PENDING_APPROVAL",
+      "REJECTED",
       "PAUSED",
       "CLOSED",
       "EXPIRED",
@@ -650,13 +830,105 @@ const changeJobStatus = async (
   const employer =
     await getEmployerProfile(userId);
 
+  if (action === "SUBMIT" || action === "PUBLISH") {
+    const updatedJob = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM jobs WHERE id = ${params.id} FOR UPDATE`;
+      const lockedJob = await tx.job.findFirst({
+        where: { id: params.id, employerId: employer.id },
+        include: jobInclude,
+      });
+      if (!lockedJob) {
+        throw new AppError("Job not found", 404);
+      }
+
+      if (lockedJob.status === "PENDING_APPROVAL") {
+        throw new AppError(
+          "This job is already pending Admin approval.",
+          409
+        );
+      }
+
+      if (lockedJob.status !== "DRAFT" && lockedJob.status !== "REJECTED") {
+        throw new AppError(
+          `Cannot submit a job with ${lockedJob.status} status`,
+          409
+        );
+      }
+
+      validateEmployerPublishingEligibility(employer);
+      validateJobForPublishing(lockedJob);
+
+      if (lockedJob.isFeatured) {
+        await entitlementService.assertCapability(
+          tx,
+          userId,
+          "featuredJobAccess",
+          "EMPLOYER"
+        );
+      }
+
+      const finalizedRes = await tx.jobQuotaReservation.findFirst({
+        where: { jobId: lockedJob.id, status: "FINALIZED" },
+        select: { id: true },
+      });
+      const isMaterialEditReapproval =
+        lockedJob.approvalType === "MATERIAL_EDIT" &&
+        (Boolean(finalizedRes) || lockedJob.publishedAt !== null);
+
+      if (!isMaterialEditReapproval) {
+        await entitlementService.reserveJobQuota(tx, userId, lockedJob.id);
+      }
+
+      const now = new Date();
+      const updated = await tx.job.update({
+        where: { id: lockedJob.id },
+        data: {
+          status: "PENDING_APPROVAL",
+          approvalType: isMaterialEditReapproval ? "MATERIAL_EDIT" : "INITIAL",
+          submittedAt: now,
+          rejectionReason: null,
+          updatedAt: now,
+        },
+        include: jobInclude,
+      });
+
+      const wasRejected = lockedJob.status === "REJECTED";
+      await notifyAdminsPendingJob(
+        tx,
+        {
+          id: updated.id,
+          title: updated.title,
+          organizationName: employer.organizationName,
+        },
+        isMaterialEditReapproval
+          ? "MATERIAL_EDIT"
+          : wasRejected
+            ? "RESUBMITTED"
+            : "SUBMITTED"
+      );
+
+      await recordAuditLog(tx, {
+        actorUserId: userId,
+        action: wasRejected ? "JOB_RESUBMITTED" : "JOB_SUBMITTED",
+        entityType: "Job",
+        entityId: updated.id,
+        metadata: {
+          approvalType: updated.approvalType,
+          previousStatus: lockedJob.status,
+          newStatus: "PENDING_APPROVAL",
+        },
+      });
+
+      return updated;
+    });
+
+    return formatJob(updatedJob);
+  }
+
   let job = await getOwnedJob(
     employer.id,
     params.id
   );
-
-  // Persist expired status before
-  // processing another status action.
 
   if (
     job.status === "PUBLISHED" &&
@@ -688,15 +960,59 @@ const changeJobStatus = async (
     );
   }
 
-  if (
-    action === "PUBLISH" ||
-    action === "REOPEN"
-  ) {
-    validateEmployerPublishingEligibility(
-      employer
-    );
+  if (action === "WITHDRAW" || action === "ARCHIVE") {
+    const updatedJob = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM jobs WHERE id = ${job.id} FOR UPDATE`;
+      if (job.status === "PENDING_APPROVAL") {
+        await entitlementService.releasePendingReservationIfExists(tx, job.id);
+      }
+      const nextStatus: JobStatus =
+        action === "WITHDRAW"
+          ? job.publishedAt !== null
+            ? "REJECTED"
+            : "DRAFT"
+          : "ARCHIVED";
 
+      const res = await tx.job.update({
+        where: { id: job.id, employerId: employer.id },
+        data: {
+          status: nextStatus,
+          ...(nextStatus === "ARCHIVED" ? { archivedAt: new Date() } : {}),
+          updatedAt: new Date(),
+        },
+        include: jobInclude,
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: userId,
+        action:
+          action === "WITHDRAW"
+            ? "JOB_SUBMISSION_WITHDRAWN"
+            : "JOB_ARCHIVED",
+        entityType: "Job",
+        entityId: res.id,
+        metadata: {
+          previousStatus: job.status,
+          newStatus: nextStatus,
+        },
+      });
+
+      return res;
+    });
+
+    return formatJob(updatedJob);
+  }
+
+  if (action === "REOPEN") {
+    validateEmployerPublishingEligibility(employer);
     validateJobForPublishing(job);
+
+    if (job.publishedAt === null) {
+      throw new AppError(
+        "Only previously Admin-approved jobs can be reopened.",
+        403
+      );
+    }
 
     if (job.isFeatured) {
       await entitlementService.assertCapability(
@@ -706,30 +1022,7 @@ const changeJobStatus = async (
         "EMPLOYER"
       );
     }
-  }
 
-  if (action === "PUBLISH") {
-    const updatedJob = await prisma.$transaction(async (tx) => {
-      // Reserve + finalize atomically on direct publish until Phase 3 approval queue splits these steps
-      await entitlementService.reserveJobQuota(tx, userId, job.id);
-      await entitlementService.finalizeJobReservation(tx, job.id, {
-        allowExpiredReservationApproval: false,
-      });
-
-      return jobRepository.updateStatus(
-        employer.id,
-        job.id,
-        job.status,
-        transition.to,
-        job.updatedAt,
-        tx
-      );
-    });
-
-    return formatJob(updatedJob);
-  }
-
-  if (action === "REOPEN") {
     const ent = await entitlementService.getEffectiveEntitlements(userId);
     if (!ent.hasActivePlan) {
       throw new AppError(
@@ -909,6 +1202,7 @@ export const jobService = {
     if (
       ![
         "DRAFT",
+        "REJECTED",
         "PUBLISHED",
         "PAUSED",
       ].includes(status)
@@ -946,11 +1240,52 @@ export const jobService = {
       }
     }
 
+    const isApprovedJob =
+      (status === "PUBLISHED" || status === "PAUSED") &&
+      existingJob.publishedAt !== null;
+    const materialChanged =
+      isApprovedJob && hasMaterialJobChange(existingJob, input);
+
+    if (materialChanged) {
+      validateEmployerPublishingEligibility(employer);
+    }
+
     const updatedJob =
       await jobRepository.update(
         employer.id,
         params.id,
-        input
+        input,
+        materialChanged
+          ? {
+              status: "PENDING_APPROVAL",
+              approvalType: "MATERIAL_EDIT",
+              submittedAt: new Date(),
+              rejectionReason: null,
+            }
+          : undefined,
+        materialChanged
+          ? async (tx, updated) => {
+              await notifyAdminsPendingJob(
+                tx,
+                {
+                  id: updated.id,
+                  title: updated.title,
+                  organizationName: employer.organizationName,
+                },
+                "MATERIAL_EDIT"
+              );
+              await recordAuditLog(tx, {
+                actorUserId: userId,
+                action: "JOB_MATERIAL_EDIT_SUBMITTED",
+                entityType: "Job",
+                entityId: updated.id,
+                metadata: {
+                  previousStatus: existingJob.status,
+                  newStatus: "PENDING_APPROVAL",
+                },
+              });
+            }
+          : undefined
       );
 
     return formatJob(updatedJob);
@@ -999,6 +1334,28 @@ export const jobService = {
   // 6. PUBLISH JOB
   // ========================================
 
+  async submitJob(
+    userId: string,
+    jobId: string
+  ) {
+    return changeJobStatus(
+      userId,
+      jobId,
+      "SUBMIT"
+    );
+  },
+
+  async withdrawSubmission(
+    userId: string,
+    jobId: string
+  ) {
+    return changeJobStatus(
+      userId,
+      jobId,
+      "WITHDRAW"
+    );
+  },
+
   async publishJob(
     userId: string,
     jobId: string
@@ -1006,8 +1363,25 @@ export const jobService = {
     return changeJobStatus(
       userId,
       jobId,
-      "PUBLISH"
+      "SUBMIT"
     );
+  },
+
+  async getModerationLogs(
+    userId: string,
+    jobId: string
+  ) {
+    const params = jobIdSchema.parse({ id: jobId });
+    const employer = await getEmployerProfile(userId);
+    await getOwnedJob(employer.id, params.id);
+
+    return prisma.jobModerationLog.findMany({
+      where: { jobId: params.id },
+      orderBy: { createdAt: "desc" },
+      include: {
+        admin: { select: { fullName: true, email: true } },
+      },
+    });
   },
 
   // ========================================

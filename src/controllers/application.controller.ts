@@ -108,6 +108,8 @@ export const downloadApplicationResume = async (
     await streamPrivateFile(res, {
       ...resume,
       inline: req.query.preview === "true",
+      missingMessage:
+        "Resume file is not available on the server. Please upload a fresh copy in My Resume.",
     });
   } catch (error) {
     next(error);

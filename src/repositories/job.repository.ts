@@ -4,8 +4,11 @@ import { prisma } from "../config/database";
 import { Prisma } from "../generated/prisma/client";
 
 import type {
+  JobApprovalType,
   JobStatus,
 } from "../generated/prisma/client";
+
+import { entitlementService } from "../services/entitlement.service";
 
 import type {
   CreateJobInput,
@@ -485,10 +488,21 @@ export const jobRepository = {
   async update(
     employerId: string,
     jobId: string,
-    input: UpdateJobInput
+    input: UpdateJobInput,
+    lifecycleOverrides?: {
+      status?: JobStatus;
+      approvalType?: JobApprovalType | null;
+      submittedAt?: Date | null;
+      rejectionReason?: string | null;
+    },
+    afterUpdateTx?: (
+      tx: Prisma.TransactionClient,
+      updated: JobWithRelations
+    ) => Promise<void>
   ): Promise<JobWithRelations> {
     return prisma.$transaction(
       async (tx) => {
+        await tx.$queryRaw`SELECT id FROM jobs WHERE id = ${jobId} FOR UPDATE`;
         const existingJob = await tx.job.findFirst({
           where: {
             id: jobId,
@@ -505,6 +519,7 @@ export const jobRepository = {
 
         const editableStatuses: JobStatus[] = [
           "DRAFT",
+          "REJECTED",
           "PUBLISHED",
           "PAUSED",
         ];
@@ -579,6 +594,18 @@ export const jobRepository = {
         }
 
         const data: Prisma.JobUpdateInput = {};
+        if (lifecycleOverrides?.status !== undefined) {
+          data.status = lifecycleOverrides.status;
+        }
+        if (lifecycleOverrides?.approvalType !== undefined) {
+          data.approvalType = lifecycleOverrides.approvalType;
+        }
+        if (lifecycleOverrides?.submittedAt !== undefined) {
+          data.submittedAt = lifecycleOverrides.submittedAt;
+        }
+        if (lifecycleOverrides?.rejectionReason !== undefined) {
+          data.rejectionReason = lifecycleOverrides.rejectionReason;
+        }
 
         // Basic job information
 
@@ -757,7 +784,7 @@ export const jobRepository = {
         // Update only if ownership and version match.
 
         try {
-          return await tx.job.update({
+          const updated = await tx.job.update({
             where: {
               id: jobId,
               employerId,
@@ -772,6 +799,10 @@ export const jobRepository = {
 
             include: jobInclude,
           });
+          if (afterUpdateTx) {
+            await afterUpdateTx(tx, updated);
+          }
+          return updated;
         } catch (error) {
           if (
             error instanceof
@@ -867,6 +898,42 @@ export const jobRepository = {
     employerId: string,
     jobId: string
   ) {
+    const existing = await prisma.job.findFirst({
+      where: { id: jobId, employerId },
+      select: {
+        id: true,
+        status: true,
+        publishedAt: true,
+        _count: {
+          select: {
+            quotaReservations: true,
+            moderationLogs: true,
+          },
+        },
+      },
+    });
+
+    if (!existing) {
+      throw new AppError("Job not found", 404);
+    }
+
+    if (existing.status !== "DRAFT" || existing.publishedAt !== null) {
+      throw new AppError(
+        "Only unpublished draft jobs can be deleted",
+        409
+      );
+    }
+
+    if (
+      existing._count.quotaReservations > 0 ||
+      existing._count.moderationLogs > 0
+    ) {
+      throw new AppError(
+        "Jobs with submission or moderation history cannot be deleted; archive the job instead.",
+        409
+      );
+    }
+
     const result = await prisma.job.deleteMany({
       where: {
         id: jobId,
@@ -877,24 +944,6 @@ export const jobRepository = {
     });
 
     if (result.count === 0) {
-      const job = await prisma.job.findFirst({
-        where: {
-          id: jobId,
-          employerId,
-        },
-
-        select: {
-          id: true,
-        },
-      });
-
-      if (!job) {
-        throw new AppError(
-          "Job not found",
-          404
-        );
-      }
-
       throw new AppError(
         "Only unpublished draft jobs can be deleted",
         409
@@ -950,6 +999,8 @@ export const jobRepository = {
 
     const counts: Record<JobStatus, number> = {
       DRAFT: 0,
+      PENDING_APPROVAL: 0,
+      REJECTED: 0,
       PUBLISHED: 0,
       PAUSED: 0,
       CLOSED: 0,
@@ -970,6 +1021,8 @@ export const jobRepository = {
       totalJobs,
 
       draftJobs: counts.DRAFT,
+      pendingApprovalJobs: counts.PENDING_APPROVAL,
+      rejectedJobs: counts.REJECTED,
       publishedJobs: counts.PUBLISHED,
       pausedJobs: counts.PAUSED,
       closedJobs: counts.CLOSED,
@@ -987,7 +1040,7 @@ export const jobRepository = {
   async expireOutdatedJobs() {
     const now = new Date();
 
-    const result = await prisma.job.updateMany({
+    const expiredPublished = await prisma.job.updateMany({
       where: {
         status: "PUBLISHED",
 
@@ -1003,8 +1056,34 @@ export const jobRepository = {
       },
     });
 
+    // Also release reserved quotas for expired PENDING_APPROVAL jobs
+    const expiredPending = await prisma.job.findMany({
+      where: {
+        status: "PENDING_APPROVAL",
+        applicationDeadline: { lte: now },
+      },
+      select: { id: true },
+    });
+
+    let expiredPendingCount = 0;
+    for (const pending of expiredPending) {
+      await prisma.$transaction(async (tx) => {
+        const res = await tx.job.updateMany({
+          where: { id: pending.id, status: "PENDING_APPROVAL" },
+          data: { status: "EXPIRED", closedAt: now, updatedAt: now },
+        });
+        if (res.count === 1) {
+          await entitlementService.releasePendingReservationIfExists(
+            tx,
+            pending.id
+          );
+          expiredPendingCount += 1;
+        }
+      });
+    }
+
     return {
-      expiredJobs: result.count,
+      expiredJobs: expiredPublished.count + expiredPendingCount,
     };
   },
 };

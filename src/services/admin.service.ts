@@ -13,6 +13,7 @@ import {
 import { AppError } from "../utils/AppError";
 import { createNotification } from "./notification.service";
 import { recordAuditLog } from "./audit.service";
+import { entitlementService } from "./entitlement.service";
 
 const userStatusSchema = z.object({
   status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED"]),
@@ -21,10 +22,23 @@ const userStatusSchema = z.object({
 
 const moderateJobSchema = z.object({
   status: z
-    .enum(["DRAFT", "PUBLISHED", "PAUSED", "CLOSED", "ARCHIVED"])
+    .enum(["DRAFT", "PAUSED", "CLOSED", "ARCHIVED"])
     .optional(),
   isFeatured: z.boolean().optional(),
   reason: z.string().trim().min(3, "Moderation reason is required").max(1000),
+});
+
+const approveJobSchema = z.object({
+  reason: z.string().trim().max(1000).optional(),
+  isFeatured: z.boolean().optional(),
+});
+
+const rejectJobSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, "A meaningful rejection reason (at least 5 characters) is required")
+    .max(1000),
 });
 
 const categorySchema = z.object({
@@ -417,10 +431,13 @@ export const adminService = {
         : {}),
     };
 
-    const [rows, total] = await Promise.all([
+    const [rows, total, pendingApprovalCount] = await Promise.all([
       prisma.job.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy:
+          query.status === "PENDING_APPROVAL"
+            ? [{ submittedAt: "asc" }, { createdAt: "asc" }]
+            : [{ createdAt: "desc" }],
         skip: (page - 1) * limit,
         take: limit,
         include: {
@@ -429,12 +446,15 @@ export const adminService = {
               id: true,
               organizationName: true,
               verificationStatus: true,
+              city: true,
+              state: true,
             },
           },
           _count: { select: { applications: true } },
         },
       }),
       prisma.job.count({ where }),
+      prisma.job.count({ where: { status: "PENDING_APPROVAL" } }),
     ]);
 
     return {
@@ -445,16 +465,253 @@ export const adminService = {
         applicationsCount: j._count.applications,
       })),
       total,
+      pendingApprovalCount,
       page,
       limit,
       totalPages: Math.ceil(total / limit),
     };
   },
 
+  async approveJob(adminUserId: string, jobId: string, body: unknown = {}) {
+    const payload = approveJobSchema.parse(body || {});
+
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM jobs WHERE id = ${jobId} FOR UPDATE`;
+
+      const job = await tx.job.findUnique({
+        where: { id: jobId },
+        include: {
+          employer: {
+            select: {
+              id: true,
+              userId: true,
+              organizationName: true,
+              verificationStatus: true,
+              user: { select: { status: true } },
+            },
+          },
+        },
+      });
+      if (!job) throw new AppError("Job not found", 404);
+
+      if (job.status !== "PENDING_APPROVAL") {
+        throw new AppError(
+          `Only jobs in PENDING_APPROVAL status can be approved (current: ${job.status}).`,
+          409
+        );
+      }
+
+      if (job.employer.user.status !== "ACTIVE") {
+        throw new AppError(
+          "Cannot approve job because the employer account is not active.",
+          403
+        );
+      }
+
+      if (job.employer.verificationStatus !== "VERIFIED") {
+        throw new AppError(
+          "Employer organization must be VERIFIED before approving this job.",
+          403
+        );
+      }
+
+      if (
+        job.applicationDeadline &&
+        job.applicationDeadline.getTime() <= Date.now()
+      ) {
+        throw new AppError(
+          "Cannot approve job because its application deadline has passed.",
+          400
+        );
+      }
+
+      const finalizedRes = await tx.jobQuotaReservation.findFirst({
+        where: { jobId: job.id, status: "FINALIZED" },
+        select: { id: true },
+      });
+      const isMaterialEditReapproval =
+        job.approvalType === "MATERIAL_EDIT" &&
+        (Boolean(finalizedRes) || job.publishedAt !== null);
+
+      if (!isMaterialEditReapproval) {
+        await entitlementService.finalizeJobReservation(tx, job.id, {
+          allowExpiredReservationApproval: true,
+        });
+      }
+
+      const now = new Date();
+      const updated = await tx.job.update({
+        where: { id: job.id },
+        data: {
+          status: "PUBLISHED",
+          publishedAt: job.publishedAt ?? now,
+          reviewedAt: now,
+          reviewedByAdminId: adminUserId,
+          rejectionReason: null,
+          closedAt: null,
+          ...(payload.isFeatured !== undefined
+            ? { isFeatured: payload.isFeatured }
+            : {}),
+          updatedAt: now,
+        },
+      });
+
+      const moderationReason =
+        payload.reason ||
+        (isMaterialEditReapproval
+          ? "Material edit changes approved by administration"
+          : "Approved for publication by administration");
+
+      await tx.jobModerationLog.create({
+        data: {
+          jobId: job.id,
+          adminUserId,
+          action: isMaterialEditReapproval
+            ? "MATERIAL_EDIT_APPROVED"
+            : "APPROVED",
+          reason: moderationReason,
+          previousStatus: "PENDING_APPROVAL",
+          newStatus: "PUBLISHED",
+        },
+      });
+
+      await createNotification(tx, {
+        userId: job.employer.userId,
+        type: "JOB_MODERATION",
+        title: "Job Approved & Published",
+        message: `Your job "${job.title}" has been approved and is now live.`,
+        link: "/employer/jobs",
+        entityType: "Job",
+        entityId: job.id,
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: isMaterialEditReapproval
+          ? "JOB_MATERIAL_EDIT_APPROVED"
+          : "JOB_APPROVED",
+        entityType: "Job",
+        entityId: job.id,
+        metadata: {
+          approvalType: job.approvalType,
+          reason: moderationReason,
+          previousStatus: "PENDING_APPROVAL",
+          newStatus: "PUBLISHED",
+        },
+      });
+
+      return updated;
+    });
+  },
+
+  async rejectJob(adminUserId: string, jobId: string, body: unknown) {
+    const payload = rejectJobSchema.parse(body);
+
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM jobs WHERE id = ${jobId} FOR UPDATE`;
+
+      const job = await tx.job.findUnique({
+        where: { id: jobId },
+        include: {
+          employer: { select: { userId: true } },
+        },
+      });
+      if (!job) throw new AppError("Job not found", 404);
+
+      if (job.status !== "PENDING_APPROVAL") {
+        throw new AppError(
+          `Only jobs in PENDING_APPROVAL status can be rejected (current: ${job.status}).`,
+          409
+        );
+      }
+
+      const finalizedRes = await tx.jobQuotaReservation.findFirst({
+        where: { jobId: job.id, status: "FINALIZED" },
+        select: { id: true },
+      });
+      const isMaterialEditReapproval =
+        job.approvalType === "MATERIAL_EDIT" &&
+        (Boolean(finalizedRes) || job.publishedAt !== null);
+
+      if (!isMaterialEditReapproval) {
+        await entitlementService.releaseJobReservation(tx, job.id);
+      }
+
+      const now = new Date();
+      const updated = await tx.job.update({
+        where: { id: job.id },
+        data: {
+          status: "REJECTED",
+          reviewedAt: now,
+          reviewedByAdminId: adminUserId,
+          rejectionReason: payload.reason,
+          updatedAt: now,
+        },
+      });
+
+      await tx.jobModerationLog.create({
+        data: {
+          jobId: job.id,
+          adminUserId,
+          action: isMaterialEditReapproval
+            ? "MATERIAL_EDIT_REJECTED"
+            : "REJECTED",
+          reason: payload.reason,
+          previousStatus: "PENDING_APPROVAL",
+          newStatus: "REJECTED",
+        },
+      });
+
+      await createNotification(tx, {
+        userId: job.employer.userId,
+        type: "JOB_MODERATION",
+        title: "Job Submission Rejected",
+        message: `Your job "${job.title}" was rejected: ${payload.reason}`,
+        link: "/employer/jobs",
+        entityType: "Job",
+        entityId: job.id,
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: isMaterialEditReapproval
+          ? "JOB_MATERIAL_EDIT_REJECTED"
+          : "JOB_REJECTED",
+        entityType: "Job",
+        entityId: job.id,
+        metadata: {
+          approvalType: job.approvalType,
+          reason: payload.reason,
+          previousStatus: "PENDING_APPROVAL",
+          newStatus: "REJECTED",
+        },
+      });
+
+      return updated;
+    });
+  },
+
+  async getJobModerationLogs(jobId: string) {
+    const job = await prisma.job.findUnique({
+      where: { id: jobId },
+      select: { id: true },
+    });
+    if (!job) throw new AppError("Job not found", 404);
+
+    return prisma.jobModerationLog.findMany({
+      where: { jobId },
+      orderBy: { createdAt: "desc" },
+      include: {
+        admin: { select: { fullName: true, email: true } },
+      },
+    });
+  },
+
   async moderateJob(adminUserId: string, jobId: string, body: unknown) {
     const payload = moderateJobSchema.parse(body);
 
     return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM jobs WHERE id = ${jobId} FOR UPDATE`;
       const job = await tx.job.findUnique({
         where: { id: jobId },
         include: { employer: { select: { userId: true } } },
@@ -462,6 +719,19 @@ export const adminService = {
       if (!job) throw new AppError("Job not found", 404);
 
       const nextStatus = payload.status ?? job.status;
+      if (payload.status === "PAUSED" && job.status !== "PUBLISHED") {
+        throw new AppError("Only published jobs can be paused.", 400);
+      }
+      if (payload.isFeatured === true && nextStatus !== "PUBLISHED") {
+        throw new AppError("Only published jobs can be featured.", 400);
+      }
+      if (
+        job.status === "PENDING_APPROVAL" &&
+        (nextStatus === "CLOSED" || nextStatus === "ARCHIVED" || nextStatus === "DRAFT")
+      ) {
+        await entitlementService.releasePendingReservationIfExists(tx, job.id);
+      }
+
       const updated = await tx.job.update({
         where: { id: job.id },
         data: {
@@ -470,9 +740,7 @@ export const adminService = {
             ? { isFeatured: payload.isFeatured }
             : {}),
           ...(nextStatus === "CLOSED" ? { closedAt: new Date() } : {}),
-          ...(nextStatus === "PUBLISHED" && !job.publishedAt
-            ? { publishedAt: new Date() }
-            : {}),
+          ...(nextStatus === "ARCHIVED" ? { archivedAt: new Date() } : {}),
         },
       });
 
@@ -644,6 +912,20 @@ export const adminService = {
 
   async createEvent(adminUserId: string, body: unknown) {
     const payload = eventPayloadSchema.parse(body);
+    const startAt = new Date(payload.startDate);
+    if (startAt.getTime() <= Date.now()) {
+      throw new AppError(
+        "Event start date and time must be in the future.",
+        400
+      );
+    }
+    const endAt = payload.endDate ? new Date(payload.endDate) : null;
+    if (endAt && endAt.getTime() <= startAt.getTime()) {
+      throw new AppError(
+        "Event end date and time must be later than start date and time.",
+        400
+      );
+    }
     const created = await prisma.event.create({
       data: {
         title: payload.title,
@@ -652,8 +934,8 @@ export const adminService = {
         category: payload.category as EventType,
         mode: payload.mode as EventMode,
         status: payload.status as PublishStatus,
-        startDate: new Date(payload.startDate),
-        endDate: payload.endDate ? new Date(payload.endDate) : null,
+        startDate: startAt,
+        endDate: endAt,
         location: payload.location,
         meetingLink: payload.meetingLink || null,
         duration: payload.duration,
@@ -677,6 +959,34 @@ export const adminService = {
 
   async updateEvent(adminUserId: string, eventId: string, body: unknown) {
     const payload = eventPayloadSchema.partial().parse(body);
+    const existing = await prisma.event.findUnique({ where: { id: eventId } });
+    if (!existing) throw new AppError("Event not found", 404);
+
+    const effectiveStart = payload.startDate
+      ? new Date(payload.startDate)
+      : existing.startDate;
+    if (
+      payload.startDate &&
+      existing.startDate.getTime() > Date.now() &&
+      effectiveStart.getTime() <= Date.now()
+    ) {
+      throw new AppError(
+        "Event start date and time must be in the future.",
+        400
+      );
+    }
+    const effectiveEnd =
+      payload.endDate !== undefined
+        ? payload.endDate
+          ? new Date(payload.endDate)
+          : null
+        : existing.endDate;
+    if (effectiveEnd && effectiveEnd.getTime() <= effectiveStart.getTime()) {
+      throw new AppError(
+        "Event end date and time must be later than start date and time.",
+        400
+      );
+    }
     const updated = await prisma.event.update({
       where: { id: eventId },
       data: {
@@ -1253,16 +1563,50 @@ export const adminService = {
 
   async listAuditLogs(query: {
     entityType?: string;
+    search?: string;
     page?: number;
     limit?: number;
   }) {
     const page = Number(query.page) || 1;
     const limit = Math.min(Number(query.limit) || 30, 100);
-    const where: Prisma.AuditLogWhereInput = query.entityType
-      ? { entityType: query.entityType }
-      : {};
+    const search = query.search?.trim();
 
-    const [items, total] = await Promise.all([
+    const where: Prisma.AuditLogWhereInput = {
+      ...(query.entityType ? { entityType: query.entityType } : {}),
+      ...(search
+        ? {
+          OR: [
+            { action: { contains: search } },
+            { entityType: { contains: search } },
+            { entityId: { contains: search } },
+            { actor: { fullName: { contains: search } } },
+            { actor: { email: { contains: search } } },
+          ],
+        }
+        : {}),
+    };
+
+    const SENSITIVE_KEY_PATTERN =
+      /password|token|secret|session|cookie|authorization|apikey|api_key|databaseurl|database_url|privatekey|private_key/i;
+
+    const redactMetadata = (val: unknown): unknown => {
+      if (val === null || val === undefined) return val;
+      if (Array.isArray(val)) return val.map(redactMetadata);
+      if (typeof val === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if (SENSITIVE_KEY_PATTERN.test(k)) {
+            out[k] = "[REDACTED]";
+          } else {
+            out[k] = redactMetadata(v);
+          }
+        }
+        return out;
+      }
+      return val;
+    };
+
+    const [rows, total] = await Promise.all([
       prisma.auditLog.findMany({
         where,
         orderBy: { createdAt: "desc" },
@@ -1274,6 +1618,11 @@ export const adminService = {
       }),
       prisma.auditLog.count({ where }),
     ]);
+
+    const items = rows.map((row) => ({
+      ...row,
+      metadata: redactMetadata(row.metadata),
+    }));
 
     return { items, total, page, limit, totalPages: Math.ceil(total / limit) };
   },
@@ -1365,5 +1714,78 @@ export const adminService = {
         totalAmount: Number(confirmedPayments._sum.amount ?? 0),
       },
     };
+  },
+
+  async listUserReports(query: { status?: string; page?: number; limit?: number }) {
+    const page = Number(query.page) || 1;
+    const limit = Math.min(Number(query.limit) || 20, 50);
+    const where: Prisma.UserReportWhereInput = query.status
+      ? { status: query.status as "OPEN" | "UNDER_REVIEW" | "RESOLVED" | "DISMISSED" }
+      : {};
+
+    const [items, total] = await Promise.all([
+      prisma.userReport.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          reason: true,
+          description: true,
+          status: true,
+          adminNotes: true,
+          reviewedAt: true,
+          createdAt: true,
+          conversationId: true,
+          reported: { select: { id: true, fullName: true, email: true, role: true, status: true } },
+          reviewedBy: { select: { id: true, fullName: true } },
+        },
+      }),
+      prisma.userReport.count({ where }),
+    ]);
+
+    return { items, total, page, limit, totalPages: Math.ceil(total / limit) };
+  },
+
+  async reviewUserReport(
+    adminUserId: string,
+    reportId: string,
+    body: unknown
+  ) {
+    const payload = z
+      .object({
+        status: z.enum(["UNDER_REVIEW", "RESOLVED", "DISMISSED"]),
+        adminNotes: z.string().trim().max(1000).optional(),
+      })
+      .parse(body);
+
+    return prisma.$transaction(async (tx) => {
+      const existing = await tx.userReport.findUnique({ where: { id: reportId } });
+      if (!existing) throw new AppError("Report not found", 404);
+
+      const updated = await tx.userReport.update({
+        where: { id: reportId },
+        data: {
+          status: payload.status,
+          adminNotes: payload.adminNotes ?? existing.adminNotes,
+          reviewedByAdminId: adminUserId,
+          reviewedAt: new Date(),
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "USER_REPORT_REVIEWED",
+        entityType: "UserReport",
+        entityId: reportId,
+        metadata: {
+          status: payload.status,
+          reportedUserId: existing.reportedUserId,
+        },
+      });
+
+      return updated;
+    });
   },
 };

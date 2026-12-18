@@ -199,6 +199,67 @@ export const deleteJob = async (
 // PATCH /employer/jobs/:id/publish
 // ==========================================
 
+export const submitJob = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const userId = getUserId(req);
+    const jobId = getJobId(req);
+
+    const job = await jobService.submitJob(userId, jobId);
+
+    sendSuccess(
+      res,
+      "Your job has been submitted for Admin approval.",
+      job,
+      200
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const withdrawJobSubmission = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const userId = getUserId(req);
+    const jobId = getJobId(req);
+
+    const job = await jobService.withdrawSubmission(userId, jobId);
+
+    sendSuccess(
+      res,
+      "Job submission withdrawn and reserved quota released.",
+      job,
+      200
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getEmployerJobModerationLogs = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const userId = getUserId(req);
+    const jobId = getJobId(req);
+
+    const logs = await jobService.getModerationLogs(userId, jobId);
+
+    sendSuccess(res, "Job moderation logs retrieved", logs, 200);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const publishJob = async (
   req: Request,
   res: Response,
@@ -215,7 +276,7 @@ export const publishJob = async (
 
     sendSuccess(
       res,
-      "Job published successfully",
+      "Your job has been submitted for Admin approval.",
       job,
       200
     );

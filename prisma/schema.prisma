@@ -37,11 +37,18 @@ enum VerificationStatus {
 
 enum JobStatus {
   DRAFT
+  PENDING_APPROVAL
+  REJECTED
   PUBLISHED
   PAUSED
   CLOSED
   EXPIRED
   ARCHIVED
+}
+
+enum JobApprovalType {
+  INITIAL
+  MATERIAL_EDIT
 }
 
 enum JobType {
@@ -115,6 +122,11 @@ model User {
   jobModerationLogs   JobModerationLog[]
   auditLogs           AuditLog[]
   otpChallenges       OtpChallenge[]
+  blocksInitiated     UserBlock[]                    @relation("UserBlocksInitiated")
+  blocksReceived      UserBlock[]                    @relation("UserBlocksReceived")
+  reportsSubmitted    UserReport[]                   @relation("UserReportsSubmitted")
+  reportsReceived     UserReport[]                   @relation("UserReportsReceived")
+  reportsReviewed     UserReport[]                   @relation("UserReportsReviewed")
 
   @@index([role])
   @@index([status])
@@ -493,9 +505,14 @@ model Job {
 
   applicationDeadline DateTime? @map("application_deadline")
 
-  publishedAt DateTime? @map("published_at")
-  closedAt    DateTime? @map("closed_at")
-  archivedAt  DateTime? @map("archived_at")
+  publishedAt       DateTime?        @map("published_at")
+  submittedAt       DateTime?        @map("submitted_at")
+  reviewedAt        DateTime?        @map("reviewed_at")
+  reviewedByAdminId String?          @map("reviewed_by_admin_id") @db.Char(36)
+  rejectionReason   String?          @map("rejection_reason") @db.Text
+  approvalType      JobApprovalType? @map("approval_type")
+  closedAt          DateTime?        @map("closed_at")
+  archivedAt        DateTime?        @map("archived_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -515,6 +532,7 @@ model Job {
 
   @@index([employerId, status])
   @@index([status, publishedAt])
+  @@index([status, submittedAt])
   @@index([status, applicationDeadline])
   @@index([specialty])
   @@index([state, city])
@@ -1040,9 +1058,65 @@ model Conversation {
 
   participants ConversationParticipant[]
   messages     Message[]
+  reports      UserReport[]
 
   @@index([lastMessageAt])
   @@map("conversations")
+}
+
+enum UserReportReason {
+  SPAM
+  HARASSMENT
+  INAPPROPRIATE_CONTENT
+  SCAM_OR_FRAUD
+  IMPERSONATION
+  OTHER
+}
+
+enum UserReportStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+model UserBlock {
+  id            String   @id @default(uuid()) @db.Char(36)
+  blockerUserId String   @map("blocker_user_id") @db.Char(36)
+  blockedUserId String   @map("blocked_user_id") @db.Char(36)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  blocker User @relation("UserBlocksInitiated", fields: [blockerUserId], references: [id], onDelete: Cascade)
+  blocked User @relation("UserBlocksReceived", fields: [blockedUserId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerUserId, blockedUserId])
+  @@index([blockedUserId])
+  @@map("user_blocks")
+}
+
+model UserReport {
+  id                String           @id @default(uuid()) @db.Char(36)
+  reporterUserId    String           @map("reporter_user_id") @db.Char(36)
+  reportedUserId    String           @map("reported_user_id") @db.Char(36)
+  conversationId    String?          @map("conversation_id") @db.Char(36)
+  reason            UserReportReason
+  description       String?          @db.Text
+  status            UserReportStatus @default(OPEN)
+  reviewedByAdminId String?          @map("reviewed_by_admin_id") @db.Char(36)
+  adminNotes        String?          @map("admin_notes") @db.Text
+  reviewedAt        DateTime?        @map("reviewed_at")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  reporter     User          @relation("UserReportsSubmitted", fields: [reporterUserId], references: [id], onDelete: Cascade)
+  reported     User          @relation("UserReportsReceived", fields: [reportedUserId], references: [id], onDelete: Cascade)
+  reviewedBy   User?         @relation("UserReportsReviewed", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([reportedUserId, status])
+  @@index([reporterUserId, reportedUserId, status])
+  @@index([status, createdAt])
+  @@map("user_reports")
 }
 
 model ConversationParticipant {

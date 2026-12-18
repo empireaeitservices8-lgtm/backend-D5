@@ -1,11 +1,16 @@
 import { z } from "zod";
+import {
+  nullableOptionalPhoneSchema,
+  optionalDesignationSchema,
+  personalNameSchema,
+} from "./common.validator";
 
 export const updateEmployerProfileSchema = z.object({
-  fullName: z.string().trim().min(2).max(150).optional(),
-  phone: z.string().trim().max(20).optional().nullable(),
+  fullName: personalNameSchema.optional(),
+  phone: nullableOptionalPhoneSchema,
   organizationName: z.string().trim().min(2).max(255).optional(),
   organizationType: z.string().trim().min(2).max(100).optional(),
-  designation: z.string().trim().max(150).optional().nullable(),
+  designation: optionalDesignationSchema,
   description: z.string().trim().max(5000).optional().nullable(),
   website: z
     .string()
@@ -25,7 +30,7 @@ export const updateEmployerProfileSchema = z.object({
     .optional()
     .or(z.literal(""))
     .nullable(),
-  contactPhone: z.string().trim().max(20).optional().nullable(),
+  contactPhone: nullableOptionalPhoneSchema,
   address: z.string().trim().max(1000).optional().nullable(),
   city: z.string().trim().max(100).optional().nullable(),
   state: z.string().trim().max(100).optional().nullable(),

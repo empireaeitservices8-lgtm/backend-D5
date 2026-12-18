@@ -376,6 +376,16 @@ export const authService = {
   },
 
   async forgotPassword(input: unknown): Promise<void> {
+    const smtpConfigured = Boolean(
+      process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
+    );
+    if (env.NODE_ENV === "production" && !smtpConfigured) {
+      throw new AppError(
+        "Password reset email delivery is unavailable until SMTP configuration is completed. Please contact support.",
+        503
+      );
+    }
+
     const { email } = forgotPasswordSchema.parse(input);
     const user = await userRepository.findByEmail(email);
 

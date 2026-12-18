@@ -4,6 +4,7 @@ import {
   type ApplicationStatus,
 } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
+import { privateFileExists } from "../utils/storage";
 import {
   applyJobSchema,
   jobSeekerApplicationsQuerySchema,
@@ -95,44 +96,47 @@ export const applicationService = {
           throw new AppError("You have already applied for this job", 409);
         }
 
-        let resumeSnapshot: {
-          resumeId: string | null;
-          resumeNameSnapshot: string | null;
-          resumeFileNameSnapshot: string | null;
-          resumeStoragePathSnapshot: string | null;
-          resumeFileSizeSnapshot: number | null;
-        } = {
-          resumeId: null,
-          resumeNameSnapshot: null,
-          resumeFileNameSnapshot: null,
-          resumeStoragePathSnapshot: null,
-          resumeFileSizeSnapshot: null,
-        };
-
-        if (payload.resumeId) {
-          const resume = await tx.resume.findFirst({
-            where: {
-              id: payload.resumeId,
-              jobSeekerId: profile.id,
-              isArchived: false,
-            },
-          });
-
-          if (!resume) {
-            throw new AppError(
-              "Selected resume was not found or is unavailable",
-              400
-            );
-          }
-
-          resumeSnapshot = {
-            resumeId: resume.id,
-            resumeNameSnapshot: resume.name,
-            resumeFileNameSnapshot: resume.fileName,
-            resumeStoragePathSnapshot: resume.storagePath,
-            resumeFileSizeSnapshot: resume.fileSize,
-          };
+        if (!payload.resumeId) {
+          throw new AppError(
+            "Please select or upload a resume before submitting your application.",
+            400
+          );
         }
+
+        const resume = await tx.resume.findFirst({
+          where: {
+            id: payload.resumeId,
+            jobSeekerId: profile.id,
+            isArchived: false,
+          },
+        });
+
+        if (!resume) {
+          throw new AppError(
+            "Selected resume was not found or belongs to another account.",
+            400
+          );
+        }
+
+        if (
+          !resume.storagePath?.trim() ||
+          !resume.fileName?.trim() ||
+          resume.fileSize <= 0 ||
+          !(await privateFileExists(resume.storagePath))
+        ) {
+          throw new AppError(
+            "Selected resume file is missing or unavailable. Please upload a valid PDF resume before submitting your application.",
+            400
+          );
+        }
+
+        const resumeSnapshot = {
+          resumeId: resume.id,
+          resumeNameSnapshot: resume.name,
+          resumeFileNameSnapshot: resume.fileName,
+          resumeStoragePathSnapshot: resume.storagePath,
+          resumeFileSizeSnapshot: resume.fileSize,
+        };
 
         await entitlementService.consumeApplicationQuota(tx, userId);
 

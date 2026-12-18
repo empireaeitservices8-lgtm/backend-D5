@@ -6,6 +6,9 @@ import {
   updateAdminUserStatus,
   listAdminJobs,
   moderateAdminJob,
+  approveAdminJob,
+  rejectAdminJob,
+  getAdminJobModerationLogs,
   listAdminApplications,
   listAdminCredentialQueue,
   reviewAdminCredential,
@@ -43,6 +46,8 @@ import {
   saveAdminSetting,
   listAdminAuditLogs,
   getAdminReports,
+  listAdminUserReports,
+  reviewAdminUserReport,
 } from "../controllers/admin.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
@@ -63,6 +68,9 @@ router.patch("/users/:id/status", updateAdminUserStatus);
 
 // Jobs & Applications
 router.get("/jobs", listAdminJobs);
+router.post("/jobs/:id/approve", approveAdminJob);
+router.post("/jobs/:id/reject", rejectAdminJob);
+router.get("/jobs/:id/moderation-logs", getAdminJobModerationLogs);
 router.patch("/jobs/:id/moderate", moderateAdminJob);
 router.get("/applications", listAdminApplications);
 
@@ -116,6 +124,8 @@ router.get("/settings", listAdminSettings);
 router.put("/settings", saveAdminSetting);
 router.get("/audit-logs", listAdminAuditLogs);
 router.get("/reports", getAdminReports);
+router.get("/user-reports", listAdminUserReports);
+router.patch("/user-reports/:id", reviewAdminUserReport);
 
 export default router;
 

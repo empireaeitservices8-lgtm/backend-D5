@@ -105,6 +105,50 @@ export const moderateAdminJob = async (
   }
 };
 
+export const approveAdminJob = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Job ID");
+    const data = await adminService.approveJob(admin.id, id, req.body);
+    sendSuccess(res, "Job approved and published successfully", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectAdminJob = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Job ID");
+    const data = await adminService.rejectJob(admin.id, id, req.body);
+    sendSuccess(res, "Job submission rejected", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getAdminJobModerationLogs = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const id = getParamId(req, "id", "Job ID");
+    const data = await adminService.getJobModerationLogs(id);
+    sendSuccess(res, "Job moderation logs retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const listAdminApplications = async (
   req: Request,
   res: Response,
@@ -648,6 +692,10 @@ export const listAdminAuditLogs = async (
         typeof req.query.entityType === "string"
           ? req.query.entityType
           : undefined,
+      search:
+        typeof req.query.search === "string"
+          ? req.query.search
+          : undefined,
       page: Number(req.query.page) || 1,
       limit: Number(req.query.limit) || 30,
     });
@@ -695,6 +743,38 @@ export const getAdminReports = async (
     }
 
     sendSuccess(res, "Reports retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listAdminUserReports = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await adminService.listUserReports({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      page: Number(req.query.page) || 1,
+      limit: Number(req.query.limit) || 20,
+    });
+    sendSuccess(res, "User moderation reports retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const reviewAdminUserReport = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Report ID");
+    const data = await adminService.reviewUserReport(admin.id, id, req.body);
+    sendSuccess(res, "User report updated", data);
   } catch (error) {
     next(error);
   }

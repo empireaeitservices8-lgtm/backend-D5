@@ -3,10 +3,27 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
+import type { UploadApiResponse } from "cloudinary";
 
+import cloudinary from "../config/cloudinary";
 import { AppError } from "./AppError";
 
-const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
+const UPLOADS_ROOT = process.env.UPLOADS_DIR
+  ? path.resolve(process.env.UPLOADS_DIR)
+  : path.resolve(process.cwd(), "uploads");
+
+const CLOUDINARY_RAW_PREFIX = "cloudinary-raw:";
+
+function isCloudinaryPrivateDriverEnabled(): boolean {
+  return (
+    process.env.PRIVATE_STORAGE_DRIVER === "cloudinary" &&
+    Boolean(
+      process.env.CLOUDINARY_CLOUD_NAME &&
+        process.env.CLOUDINARY_API_KEY &&
+        process.env.CLOUDINARY_API_SECRET
+    )
+  );
+}
 
 export const RESUME_MAX_SIZE_BYTES =
   Number(process.env.RESUME_MAX_SIZE_BYTES) || 5 * 1024 * 1024;
@@ -30,6 +47,34 @@ export function resolveSafeUploadPath(relativePath: string): string {
   return resolved;
 }
 
+export async function privateFileExists(
+  storagePath: string | null | undefined
+): Promise<boolean> {
+  if (!storagePath || !storagePath.trim()) return false;
+
+  if (storagePath.startsWith(CLOUDINARY_RAW_PREFIX)) {
+    const publicId = storagePath.slice(CLOUDINARY_RAW_PREFIX.length);
+    if (!publicId) return false;
+    try {
+      await cloudinary.api.resource(publicId, {
+        resource_type: "raw",
+        type: "authenticated",
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const fullPath = resolveSafeUploadPath(storagePath);
+    const stat = await fsp.stat(fullPath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function savePrivateFile(options: {
   folder: "resumes" | "credentials" | "employer-docs";
   ownerId: string;
@@ -49,8 +94,40 @@ export async function savePrivateFile(options: {
     options.ownerId,
     `${randomUUID()}.${cleanExt}`
   );
-  const fullPath = resolveSafeUploadPath(relativePath);
 
+  if (isCloudinaryPrivateDriverEnabled()) {
+    const publicId = `d5-connect/private/${options.folder}/${options.ownerId}/${randomUUID()}.${cleanExt}`;
+    const uploaded = await new Promise<UploadApiResponse>((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream(
+        {
+          resource_type: "raw",
+          type: "authenticated",
+          public_id: publicId,
+          overwrite: false,
+          timeout: 60000,
+        },
+        (err, res) => {
+          if (err || !res) {
+            return reject(
+              new AppError("Unable to store private document securely.", 502)
+            );
+          }
+          resolve(res);
+        }
+      );
+      stream.on("error", () =>
+        reject(new AppError("Unable to store private document securely.", 502))
+      );
+      stream.end(options.buffer);
+    });
+
+    return {
+      storagePath: `${CLOUDINARY_RAW_PREFIX}${uploaded.public_id}`,
+      safeFileName,
+    };
+  }
+
+  const fullPath = resolveSafeUploadPath(relativePath);
   await fsp.mkdir(path.dirname(fullPath), { recursive: true });
   await fsp.writeFile(fullPath, options.buffer);
 
@@ -64,6 +141,20 @@ export async function deletePrivateFile(
   relativePath: string | null | undefined
 ): Promise<void> {
   if (!relativePath) return;
+
+  if (relativePath.startsWith(CLOUDINARY_RAW_PREFIX)) {
+    const publicId = relativePath.slice(CLOUDINARY_RAW_PREFIX.length);
+    if (!publicId) return;
+    try {
+      await cloudinary.uploader.destroy(publicId, {
+        resource_type: "raw",
+        type: "authenticated",
+      });
+    } catch (error) {
+      console.error("Failed to delete Cloudinary private asset:", error);
+    }
+    return;
+  }
 
   try {
     const fullPath = resolveSafeUploadPath(relativePath);
@@ -83,18 +174,49 @@ export async function streamPrivateFile(
     fileName: string;
     mimeType: string;
     inline?: boolean;
+    missingMessage?: string;
   }
 ): Promise<void> {
+  const sanitizedName = options.fileName.replace(/["\\\r\n]/g, "_");
+  const disposition = options.inline ? "inline" : "attachment";
+  const missingMsg =
+    options.missingMessage || "Requested file is not available on the server.";
+
+  if (options.storagePath.startsWith(CLOUDINARY_RAW_PREFIX)) {
+    const publicId = options.storagePath.slice(CLOUDINARY_RAW_PREFIX.length);
+    if (!publicId) throw new AppError(missingMsg, 404);
+
+    const ext = path.extname(sanitizedName).replace(".", "") || "pdf";
+    const signedUrl = cloudinary.utils.private_download_url(publicId, ext, {
+      resource_type: "raw",
+      type: "authenticated",
+      expires_at: Math.floor(Date.now() / 1000) + 120,
+    });
+
+    const upstream = await fetch(signedUrl);
+    if (!upstream.ok) {
+      throw new AppError(missingMsg, upstream.status === 404 ? 404 : 502);
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+
+    res.setHeader("Content-Type", options.mimeType);
+    res.setHeader(
+      "Content-Disposition",
+      `${disposition}; filename="${sanitizedName}"`
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(buf);
+    return;
+  }
+
   const fullPath = resolveSafeUploadPath(options.storagePath);
 
   try {
     await fsp.access(fullPath, fs.constants.R_OK);
   } catch {
-    throw new AppError("File not found on server", 404);
+    throw new AppError(missingMsg, 404);
   }
-
-  const sanitizedName = options.fileName.replace(/["\\\r\n]/g, "_");
-  const disposition = options.inline ? "inline" : "attachment";
 
   res.setHeader("Content-Type", options.mimeType);
   res.setHeader(
@@ -111,4 +233,3 @@ export async function streamPrivateFile(
     stream.pipe(res);
   });
 }
-

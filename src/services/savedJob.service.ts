@@ -193,7 +193,10 @@ export const savedJobService = {
       select: { id: true, status: true },
     });
 
-    if (!job || job.status === "ARCHIVED" || job.status === "DRAFT") {
+    if (
+      !job ||
+      ["ARCHIVED", "DRAFT", "PENDING_APPROVAL", "REJECTED"].includes(job.status)
+    ) {
       throw new AppError("Job not found or unavailable", 404);
     }
 

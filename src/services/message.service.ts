@@ -3,6 +3,7 @@ import { prisma } from "../config/database";
 import { AppError } from "../utils/AppError";
 import { entitlementService } from "./entitlement.service";
 import { createNotification } from "./notification.service";
+import { recordAuditLog } from "./audit.service";
 
 const conversationQuerySchema = z.object({
   search: z.string().trim().optional(),
@@ -34,6 +35,49 @@ const messagesQuerySchema = z.object({
 const shortlistedQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
 });
+
+const reportUserSchema = z.object({
+  reason: z.enum([
+    "SPAM",
+    "HARASSMENT",
+    "INAPPROPRIATE_CONTENT",
+    "SCAM_OR_FRAUD",
+    "IMPERSONATION",
+    "OTHER",
+  ]),
+  description: z.string().trim().max(1000).optional(),
+});
+
+async function getBlockStatusMap(userId: string, otherUserIds: string[]) {
+  const map = new Map<
+    string,
+    { isBlockedByMe: boolean; hasBlockedMe: boolean }
+  >();
+  if (otherUserIds.length === 0) return map;
+
+  const blocks = await prisma.userBlock.findMany({
+    where: {
+      OR: [
+        { blockerUserId: userId, blockedUserId: { in: otherUserIds } },
+        { blockerUserId: { in: otherUserIds }, blockedUserId: userId },
+      ],
+    },
+    select: { blockerUserId: true, blockedUserId: true },
+  });
+
+  for (const b of blocks) {
+    const otherId =
+      b.blockerUserId === userId ? b.blockedUserId : b.blockerUserId;
+    const prev = map.get(otherId) ?? {
+      isBlockedByMe: false,
+      hasBlockedMe: false,
+    };
+    if (b.blockerUserId === userId) prev.isBlockedByMe = true;
+    if (b.blockedUserId === userId) prev.hasBlockedMe = true;
+    map.set(otherId, prev);
+  }
+  return map;
+}
 
 function getInitials(name: string) {
   return (
@@ -218,6 +262,14 @@ export const messageService = {
       },
     });
 
+    const otherUserIds = memberships
+      .map(
+        (m) =>
+          m.conversation.participants.find((p) => p.userId !== userId)?.userId
+      )
+      .filter((id): id is string => Boolean(id));
+    const blockMap = await getBlockStatusMap(userId, otherUserIds);
+
     const formatted = memberships
       .map((m) => {
         const otherMember = m.conversation.participants.find(
@@ -225,6 +277,10 @@ export const messageService = {
         );
         if (!otherMember) return null;
 
+        const blockFlags = blockMap.get(otherMember.userId) ?? {
+          isBlockedByMe: false,
+          hasBlockedMe: false,
+        };
         const participant = formatParticipant(otherMember.user);
         const unreadCount = m.conversation.messages.filter(
           (msg) =>
@@ -258,6 +314,8 @@ export const messageService = {
           participant,
           messages: orderedMessages,
           unreadCount,
+          isBlockedByMe: blockFlags.isBlockedByMe,
+          hasBlockedMe: blockFlags.hasBlockedMe,
           createdAt: m.conversation.createdAt.toISOString(),
           updatedAt: m.conversation.lastMessageAt.toISOString(),
         };
@@ -537,6 +595,22 @@ export const messageService = {
       return this.getConversationDetails(userId, existing.id);
     }
 
+    const activeBlock = await prisma.userBlock.findFirst({
+      where: {
+        OR: [
+          { blockerUserId: userId, blockedUserId: target.id },
+          { blockerUserId: target.id, blockedUserId: userId },
+        ],
+      },
+      select: { id: true },
+    });
+    if (activeBlock) {
+      throw new AppError(
+        "Messaging is unavailable because a block exists between these accounts.",
+        403
+      );
+    }
+
     // Authorize new conversation based on recruitment relationship & privacy rules
     if (sender.role === "JOB_SEEKER" && target.role === "EMPLOYER") {
       if (!sender.jobSeekerProfile || !target.employerProfile) {
@@ -703,6 +777,12 @@ export const messageService = {
         (!membership.lastReadAt || msg.createdAt > membership.lastReadAt)
     ).length;
 
+    const blockMap = await getBlockStatusMap(userId, [otherMember.userId]);
+    const blockFlags = blockMap.get(otherMember.userId) ?? {
+      isBlockedByMe: false,
+      hasBlockedMe: false,
+    };
+
     return {
       id: membership.conversation.id,
       participant: formatParticipant(otherMember.user),
@@ -716,6 +796,8 @@ export const messageService = {
         createdAt: msg.createdAt.toISOString(),
       })),
       unreadCount,
+      isBlockedByMe: blockFlags.isBlockedByMe,
+      hasBlockedMe: blockFlags.hasBlockedMe,
       createdAt: membership.conversation.createdAt.toISOString(),
       updatedAt: membership.conversation.lastMessageAt.toISOString(),
     };
@@ -774,6 +856,30 @@ export const messageService = {
     }
 
     const otherMembers = participants.filter((p) => p.userId !== userId);
+    const otherUserIds = otherMembers.map((p) => p.userId);
+    if (otherUserIds.length > 0) {
+      const activeBlock = await prisma.userBlock.findFirst({
+        where: {
+          OR: [
+            { blockerUserId: userId, blockedUserId: { in: otherUserIds } },
+            { blockerUserId: { in: otherUserIds }, blockedUserId: userId },
+          ],
+        },
+        select: { blockerUserId: true },
+      });
+      if (activeBlock) {
+        if (activeBlock.blockerUserId === userId) {
+          throw new AppError(
+            "You have blocked this user. Unblock them to send messages.",
+            403
+          );
+        }
+        throw new AppError(
+          "You cannot send messages in this conversation.",
+          403
+        );
+      }
+    }
 
     const msg = await prisma.$transaction(async (tx) => {
       const created = await tx.message.create({
@@ -838,6 +944,163 @@ export const messageService = {
     await prisma.conversationParticipant.updateMany({
       where: { userId },
       data: { lastReadAt: new Date() },
+    });
+  },
+
+  async blockParticipant(userId: string, conversationId: string) {
+    const participants = await prisma.conversationParticipant.findMany({
+      where: { conversationId },
+      select: { userId: true },
+    });
+    if (!participants.some((p) => p.userId === userId)) {
+      throw new AppError("Conversation not found", 404);
+    }
+    const other = participants.find((p) => p.userId !== userId);
+    if (!other) {
+      throw new AppError("Conversation participant missing", 404);
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.userBlock.upsert({
+        where: {
+          blockerUserId_blockedUserId: {
+            blockerUserId: userId,
+            blockedUserId: other.userId,
+          },
+        },
+        update: {},
+        create: {
+          blockerUserId: userId,
+          blockedUserId: other.userId,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: userId,
+        action: "USER_BLOCKED",
+        entityType: "UserBlock",
+        entityId: other.userId,
+        metadata: { conversationId },
+      });
+    });
+
+    return this.getConversationDetails(userId, conversationId);
+  },
+
+  async unblockParticipant(userId: string, conversationId: string) {
+    const participants = await prisma.conversationParticipant.findMany({
+      where: { conversationId },
+      select: { userId: true },
+    });
+    if (!participants.some((p) => p.userId === userId)) {
+      throw new AppError("Conversation not found", 404);
+    }
+    const other = participants.find((p) => p.userId !== userId);
+    if (!other) {
+      throw new AppError("Conversation participant missing", 404);
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.userBlock.deleteMany({
+        where: {
+          blockerUserId: userId,
+          blockedUserId: other.userId,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: userId,
+        action: "USER_UNBLOCKED",
+        entityType: "UserBlock",
+        entityId: other.userId,
+        metadata: { conversationId },
+      });
+    });
+
+    return this.getConversationDetails(userId, conversationId);
+  },
+
+  async reportParticipant(
+    userId: string,
+    conversationId: string,
+    body: unknown
+  ) {
+    const payload = reportUserSchema.parse(body);
+    const participants = await prisma.conversationParticipant.findMany({
+      where: { conversationId },
+      include: {
+        user: { select: { id: true, fullName: true, role: true } },
+      },
+    });
+    if (!participants.some((p) => p.userId === userId)) {
+      throw new AppError("Conversation not found", 404);
+    }
+    const other = participants.find((p) => p.userId !== userId);
+    if (!other) {
+      throw new AppError("Conversation participant missing", 404);
+    }
+
+    const existingOpen = await prisma.userReport.findFirst({
+      where: {
+        reporterUserId: userId,
+        reportedUserId: other.userId,
+        status: { in: ["OPEN", "UNDER_REVIEW"] },
+      },
+      select: { id: true },
+    });
+    if (existingOpen) {
+      throw new AppError(
+        "You already have an active report under review for this user.",
+        409
+      );
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const report = await tx.userReport.create({
+        data: {
+          reporterUserId: userId,
+          reportedUserId: other.userId,
+          conversationId,
+          reason: payload.reason,
+          description: payload.description?.trim() || null,
+          status: "OPEN",
+        },
+      });
+
+      const admins = await tx.user.findMany({
+        where: { role: "ADMIN", status: "ACTIVE" },
+        select: { id: true },
+      });
+      for (const admin of admins) {
+        await createNotification(tx, {
+          userId: admin.id,
+          type: "SYSTEM",
+          title: "New Chat Safety Report",
+          message: `A user report (${payload.reason.replaceAll("_", " ")}) was submitted for moderation review.`,
+          link: "/admin/audit-logs",
+          entityType: "UserReport",
+          entityId: report.id,
+        });
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: userId,
+        action: "USER_REPORTED",
+        entityType: "UserReport",
+        entityId: report.id,
+        metadata: {
+          reportedUserId: other.userId,
+          conversationId,
+          reason: payload.reason,
+        },
+      });
+
+      return {
+        id: report.id,
+        reason: report.reason,
+        status: report.status,
+        createdAt: report.createdAt.toISOString(),
+      };
     });
   },
 };

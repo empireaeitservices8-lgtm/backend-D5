@@ -157,3 +157,48 @@ export const markAllConversationsRead = async (
   }
 };
 
+export const blockConversationParticipant = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    const data = await messageService.blockParticipant(user.id, id);
+    sendSuccess(res, "Participant blocked successfully", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const unblockConversationParticipant = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    const data = await messageService.unblockParticipant(user.id, id);
+    sendSuccess(res, "Participant unblocked successfully", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const reportConversationParticipant = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const id = getParamId(req, "id", "Conversation ID");
+    const data = await messageService.reportParticipant(user.id, id, req.body);
+    sendSuccess(res, "Report submitted for moderation review", data, 201);
+  } catch (error) {
+    next(error);
+  }
+};
+

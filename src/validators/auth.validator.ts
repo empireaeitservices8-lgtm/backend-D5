@@ -1,5 +1,10 @@
 
 import { z } from "zod";
+import {
+  optionalDesignationSchema,
+  optionalPhoneSchema,
+  personalNameSchema,
+} from "./common.validator";
 
 const emailSchema = z
   .string()
@@ -21,23 +26,11 @@ const optionalText = (max: number) =>
 
 export const registerSchema = z
   .object({
-    fullName: z
-      .string()
-      .trim()
-      .min(2, "Full name is required.")
-      .max(150),
+    fullName: personalNameSchema,
 
     email: emailSchema,
 
-    phone: z
-      .string()
-      .trim()
-      .regex(
-        /^\+?[0-9\s-]{7,20}$/,
-        "Enter a valid phone number."
-      )
-      .optional()
-      .or(z.literal("")),
+    phone: optionalPhoneSchema.optional().or(z.literal("")),
 
     password: passwordSchema,
 
@@ -45,7 +38,7 @@ export const registerSchema = z
 
     organizationName: optionalText(255),
     organizationType: optionalText(100),
-    designation: optionalText(150),
+    designation: optionalDesignationSchema,
 
     planId: optionalText(100),
 

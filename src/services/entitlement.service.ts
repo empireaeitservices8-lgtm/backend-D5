@@ -644,5 +644,24 @@ export const entitlementService = {
 
     return { alreadyReleased: false, reservation: released };
   },
+
+  /**
+   * Releases an active RESERVED quota slot when a first-publication pending job is
+   * withdrawn, archived, or expired before approval. Leaves FINALIZED reservations untouched.
+   */
+  async releasePendingReservationIfExists(
+    tx: Prisma.TransactionClient,
+    jobId: string
+  ) {
+    const activeLock = await tx.jobQuotaReservation.findUnique({
+      where: { activeLockKey: jobId },
+      select: { id: true, status: true },
+    });
+    if (!activeLock || activeLock.status !== "RESERVED") {
+      return { released: false };
+    }
+    await this.releaseJobReservation(tx, jobId);
+    return { released: true };
+  },
 };
 
