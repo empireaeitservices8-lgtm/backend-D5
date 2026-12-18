@@ -93,7 +93,7 @@ const brandPalette = [
 
 function formatEvent(
   e: Prisma.EventGetPayload<{
-    include: { _count: { select: { registrations: true } } };
+    include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } };
   }>
 ) {
   return {
@@ -167,7 +167,7 @@ export const contentService = {
         where: { status: "PUBLISHED", startDate: { gte: now } },
         orderBy: [{ isFeatured: "desc" }, { startDate: "asc" }],
         take: 4,
-        include: { _count: { select: { registrations: true } } },
+        include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } },
       }),
       prisma.course.findMany({
         where: { status: "PUBLISHED" },
@@ -569,7 +569,7 @@ export const contentService = {
         orderBy: [{ isFeatured: "desc" }, { startDate: "asc" }],
         skip: (page - 1) * limit,
         take: limit,
-        include: { _count: { select: { registrations: true } } },
+        include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } },
       }),
       prisma.event.count({ where }),
     ]);
@@ -586,7 +586,7 @@ export const contentService = {
   async getPublishedEventById(eventId: string) {
     const event = await prisma.event.findFirst({
       where: { id: eventId, status: "PUBLISHED" },
-      include: { _count: { select: { registrations: true } } },
+      include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } },
     });
     if (!event) throw new AppError("Event not found", 404);
     return formatEvent(event);
@@ -623,7 +623,7 @@ export const contentService = {
     return prisma.$transaction(async (tx) => {
       const event = await tx.event.findFirst({
         where: { id: eventId, status: "PUBLISHED" },
-        include: { _count: { select: { registrations: true } } },
+        include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } },
       });
       if (!event) throw new AppError("Event not found or unavailable", 404);
       if (event.startDate.getTime() <= Date.now()) {
@@ -683,7 +683,7 @@ export const contentService = {
         skip: (page - 1) * limit,
         take: limit,
         include: {
-          event: { include: { _count: { select: { registrations: true } } } },
+          event: { include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } } },
         },
       }),
       prisma.eventRegistration.count({ where }),

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 
 import healthRoutes from "./health.routes";
 import authRoutes from "./auth.routes";
@@ -31,40 +31,55 @@ import adminRoutes from "./admin.routes";
 
 const router = Router();
 
+function noStorePrivateResponses(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  res.setHeader(
+    "Cache-Control",
+    "private, no-store, no-cache, must-revalidate"
+  );
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Vary", "Cookie, Origin");
+  next();
+}
+
 // HEALTH & PUBLIC
 router.use("/health", healthRoutes);
 router.use("/public", publicRoutes);
 
 // AUTHENTICATION, NOTIFICATIONS, BILLING & SUPPORT
-router.use("/auth", authRoutes);
-router.use("/notifications", notificationRoutes);
-router.use("/billing", billingRoutes);
-router.use("/support", supportRoutes);
+router.use("/auth", noStorePrivateResponses, authRoutes);
+router.use("/notifications", noStorePrivateResponses, notificationRoutes);
+router.use("/billing", noStorePrivateResponses, billingRoutes);
+router.use("/support", noStorePrivateResponses, supportRoutes);
 
 // JOB SEEKER
-router.use("/job-seeker/overview", jobSeekerOverviewRoutes);
-router.use("/job-seeker/profile", profileRoutes);
-router.use("/job-seeker/jobs", jobSeekerJobRoutes);
-router.use("/job-seeker/resumes", resumeRoutes);
-router.use("/job-seeker/saved-jobs", savedJobRoutes);
-router.use("/job-seeker/applications", applicationRoutes);
-router.use("/job-seeker/credentials", credentialRoutes);
-router.use("/job-seeker/invitations", jobSeekerInvitationRoutes);
-router.use("/job-seeker/network", networkRoutes);
-router.use("/job-seeker/conversations", messageRoutes);
-router.use("/job-seeker", jobSeekerContentRoutes);
+router.use("/job-seeker/overview", noStorePrivateResponses, jobSeekerOverviewRoutes);
+router.use("/job-seeker/profile", noStorePrivateResponses, profileRoutes);
+router.use("/job-seeker/jobs", noStorePrivateResponses, jobSeekerJobRoutes);
+router.use("/job-seeker/resumes", noStorePrivateResponses, resumeRoutes);
+router.use("/job-seeker/saved-jobs", noStorePrivateResponses, savedJobRoutes);
+router.use("/job-seeker/applications", noStorePrivateResponses, applicationRoutes);
+router.use("/job-seeker/credentials", noStorePrivateResponses, credentialRoutes);
+router.use("/job-seeker/invitations", noStorePrivateResponses, jobSeekerInvitationRoutes);
+router.use("/job-seeker/network", noStorePrivateResponses, networkRoutes);
+router.use("/job-seeker/conversations", noStorePrivateResponses, messageRoutes);
+router.use("/job-seeker", noStorePrivateResponses, jobSeekerContentRoutes);
 
 // EMPLOYER
-router.use("/employer", employerOverviewRoutes);
-router.use("/employer/profile", employerProfileRoutes);
-router.use("/employer/jobs", jobRoutes);
-router.use("/employer/applications", employerApplicationRoutes);
-router.use("/employer/interviews", interviewRoutes);
-router.use("/employer/verification", employerVerificationRoutes);
-router.use("/employer/conversations", messageRoutes);
-router.use("/employer", employerTalentRoutes);
+router.use("/employer", noStorePrivateResponses, employerOverviewRoutes);
+router.use("/employer/profile", noStorePrivateResponses, employerProfileRoutes);
+router.use("/employer/jobs", noStorePrivateResponses, jobRoutes);
+router.use("/employer/applications", noStorePrivateResponses, employerApplicationRoutes);
+router.use("/employer/interviews", noStorePrivateResponses, interviewRoutes);
+router.use("/employer/verification", noStorePrivateResponses, employerVerificationRoutes);
+router.use("/employer/conversations", noStorePrivateResponses, messageRoutes);
+router.use("/employer", noStorePrivateResponses, employerTalentRoutes);
 
 // ADMIN
-router.use("/admin", adminRoutes);
+router.use("/admin", noStorePrivateResponses, adminRoutes);
 
 export default router;

@@ -33,6 +33,10 @@ const envSchema = z.object({
   JWT_EXPIRES_IN: z.string().default("1d"),
 
   COOKIE_NAME: z.string().default("d5_connect_session"),
+
+  COOKIE_SAME_SITE: z
+    .enum(["lax", "none", "strict"])
+    .optional(),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);

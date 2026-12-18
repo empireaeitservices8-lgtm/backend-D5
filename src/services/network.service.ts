@@ -424,9 +424,16 @@ export const networkService = {
         throw new AppError("Connection request not found", 404);
       }
 
-      const updated = await tx.professionalConnection.update({
-        where: { id: reqRecord.id },
+      const claimed = await tx.professionalConnection.updateMany({
+        where: { id: reqRecord.id, recipientId: me.id, status: "PENDING" },
         data: { status: payload.status },
+      });
+      if (claimed.count === 0) {
+        throw new AppError("Connection request not found", 404);
+      }
+
+      const updated = await tx.professionalConnection.findUniqueOrThrow({
+        where: { id: reqRecord.id },
       });
 
       if (payload.status === "ACCEPTED") {

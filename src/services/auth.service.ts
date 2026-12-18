@@ -412,6 +412,7 @@ export const authService = {
   async resetPassword(input: unknown): Promise<void> {
     const { token, password } = resetPasswordSchema.parse(input);
     const tokenHash = hashToken(token);
+    const now = new Date();
 
     const record = await prisma.passwordResetToken.findUnique({
       where: { tokenHash },
@@ -420,7 +421,7 @@ export const authService = {
     if (
       !record ||
       record.usedAt ||
-      record.expiresAt <= new Date()
+      record.expiresAt <= now
     ) {
       throw new AppError(
         "Password reset link is invalid or has expired.",
@@ -431,14 +432,25 @@ export const authService = {
     const passwordHash = await hashPassword(password);
 
     await prisma.$transaction(async (tx) => {
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: {
+          id: record.id,
+          usedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { usedAt: new Date() },
+      });
+
+      if (claimed.count === 0) {
+        throw new AppError(
+          "Password reset link is invalid or has expired.",
+          400
+        );
+      }
+
       await tx.user.update({
         where: { id: record.userId },
         data: { passwordHash },
-      });
-
-      await tx.passwordResetToken.update({
-        where: { id: record.id },
-        data: { usedAt: new Date() },
       });
 
       await tx.session.updateMany({
@@ -448,9 +460,20 @@ export const authService = {
     });
   },
 
-  async changePassword(userId: string, input: unknown): Promise<void> {
+  async changePassword(
+    userId: string,
+    input: unknown,
+    currentSessionId?: string
+  ): Promise<void> {
     const { currentPassword, newPassword } =
       changePasswordSchema.parse(input);
+
+    if (currentPassword === newPassword) {
+      throw new AppError(
+        "New password must be different from your current password.",
+        400
+      );
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -472,9 +495,22 @@ export const authService = {
 
     const passwordHash = await hashPassword(newPassword);
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+
+      await tx.session.updateMany({
+        where: {
+          userId: user.id,
+          revokedAt: null,
+          ...(currentSessionId
+            ? { id: { not: currentSessionId } }
+            : {}),
+        },
+        data: { revokedAt: new Date() },
+      });
     });
   },
 
@@ -521,6 +557,7 @@ export const authService = {
   async verifyEmail(input: unknown): Promise<void> {
     const { token } = verifyEmailSchema.parse(input);
     const tokenHash = hashToken(token);
+    const now = new Date();
 
     const record = await prisma.emailVerificationToken.findUnique({
       where: { tokenHash },
@@ -529,7 +566,7 @@ export const authService = {
     if (
       !record ||
       record.usedAt ||
-      record.expiresAt <= new Date()
+      record.expiresAt <= now
     ) {
       throw new AppError(
         "Email verification link is invalid or expired.",
@@ -538,14 +575,25 @@ export const authService = {
     }
 
     await prisma.$transaction(async (tx) => {
+      const claimed = await tx.emailVerificationToken.updateMany({
+        where: {
+          id: record.id,
+          usedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { usedAt: new Date() },
+      });
+
+      if (claimed.count === 0) {
+        throw new AppError(
+          "Email verification link is invalid or expired.",
+          400
+        );
+      }
+
       await tx.user.update({
         where: { id: record.userId },
         data: { emailVerified: true },
-      });
-
-      await tx.emailVerificationToken.update({
-        where: { id: record.id },
-        data: { usedAt: new Date() },
       });
     });
   },

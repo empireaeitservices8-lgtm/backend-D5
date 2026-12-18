@@ -24,7 +24,7 @@ const isProduction = env.NODE_ENV === "production";
 const cookieOptions: CookieOptions = {
   httpOnly: true,
   secure: isProduction,
-  sameSite: isProduction ? "none" : "lax",
+  sameSite: env.COOKIE_SAME_SITE ?? (isProduction ? "none" : "lax"),
   path: "/",
 };
 
@@ -271,7 +271,11 @@ export const changePassword = async (
       throw new AppError("Authentication required.", 401);
     }
 
-    await authService.changePassword(req.user.id, req.body);
+    await authService.changePassword(
+      req.user.id,
+      req.body,
+      req.user.sessionId
+    );
 
     res.status(200).json({
       success: true,

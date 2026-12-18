@@ -344,12 +344,17 @@ export const talentService = {
           id: payload.jobId,
           employerId: employer.id,
           status: "PUBLISHED",
+          vacancies: { gt: 0 },
+          OR: [
+            { applicationDeadline: null },
+            { applicationDeadline: { gt: new Date() } },
+          ],
         },
         select: { id: true, title: true },
       });
       if (!job) {
         throw new AppError(
-          "Published job not found for your organization",
+          "Active published job not found for your organization",
           404
         );
       }
@@ -530,14 +535,21 @@ export const talentService = {
         throw new AppError("This invitation has expired", 400);
       }
 
-      const next = await tx.jobInvitation.update({
-        where: { id: inv.id },
+      const claimed = await tx.jobInvitation.updateMany({
+        where: { id: inv.id, status: "PENDING" },
         data: {
           status: payload.status,
           responseMessage: payload.responseMessage || null,
           respondedAt: new Date(),
           isRead: true,
         },
+      });
+      if (claimed.count === 0) {
+        throw new AppError("This invitation has already been responded to", 400);
+      }
+
+      const next = await tx.jobInvitation.findUniqueOrThrow({
+        where: { id: inv.id },
         include: {
           job: { include: { qualifications: true } },
           employer: true,

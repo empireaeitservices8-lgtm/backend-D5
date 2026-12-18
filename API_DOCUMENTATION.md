@@ -1,6 +1,6 @@
 # D5 Connect – Consolidated API Documentation
 
-**Base URL:** `http://localhost:5001/api/v1`  
+**Base URL:** `http://localhost:5006/api/v1`  
 **Authentication:** HTTP-only signed JWT cookie (`token`) + CSRF protection header/origin check on state-changing routes.  
 **Standard Success Envelope:**
 ```json

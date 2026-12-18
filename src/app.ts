@@ -5,6 +5,7 @@ import morgan from "morgan";
 import cookieParser from "cookie-parser";
 
 import { env } from "./config/env";
+import { AppError } from "./utils/AppError";
 
 import apiRoutes from "./routes";
 
@@ -63,7 +64,7 @@ app.use(
         callback(null, true);
         return;
       }
-      callback(new Error("Not allowed by CORS"));
+      callback(new AppError("Not allowed by CORS.", 403));
     },
 
     credentials: true,
