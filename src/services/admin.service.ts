@@ -180,6 +180,18 @@ function toSlug(text: string) {
 export const adminService = {
   async getOverview() {
     const now = new Date();
+    const sevenDaysLater = new Date(now.getTime() + 7 * 86400_000);
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const sixMonthsStart = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1)
+    );
+
+    const realPaymentWhere: Prisma.PaymentWhereInput = {
+      status: "CONFIRMED",
+      isTestPayment: false,
+      provider: { not: "TEST_GATEWAY" },
+    };
+
     const [
       totalJobSeekers,
       totalEmployers,
@@ -188,12 +200,16 @@ export const adminService = {
       verifiedProfessionals,
       verifiedEmployers,
       publishedJobs,
+      pendingJobApprovals,
       totalApplications,
       pendingCredentials,
       pendingEmployerVerifications,
       activeSubscriptions,
+      expiringSubscriptions,
       upcomingEvents,
       confirmedRevenueAgg,
+      monthlyRevenueAgg,
+      sixMonthPayments,
       recentAuditLogs,
     ] = await Promise.all([
       prisma.user.count({ where: { role: "JOB_SEEKER" } }),
@@ -203,6 +219,7 @@ export const adminService = {
       prisma.jobSeekerProfile.count({ where: { verificationStatus: "VERIFIED" } }),
       prisma.employerProfile.count({ where: { verificationStatus: "VERIFIED" } }),
       prisma.job.count({ where: { status: "PUBLISHED" } }),
+      prisma.job.count({ where: { status: "PENDING_APPROVAL" } }),
       prisma.jobApplication.count(),
       prisma.credentialDocument.count({
         where: { status: { in: ["PENDING", "UNDER_REVIEW"] } },
@@ -211,14 +228,48 @@ export const adminService = {
         where: { status: { in: ["PENDING", "UNDER_REVIEW"] } },
       }),
       prisma.subscription.count({
-        where: { status: "ACTIVE", endsAt: { gt: now } },
+        where: {
+          status: "ACTIVE",
+          revokedAt: null,
+          startsAt: { lte: now },
+          endsAt: { gt: now },
+          isTestSubscription: false,
+        },
+      }),
+      prisma.subscription.count({
+        where: {
+          status: "ACTIVE",
+          revokedAt: null,
+          isTestSubscription: false,
+          endsAt: { gt: now, lte: sevenDaysLater },
+        },
       }),
       prisma.event.count({
         where: { status: "PUBLISHED", startDate: { gte: now } },
       }),
       prisma.payment.aggregate({
-        where: { status: "CONFIRMED" },
+        where: realPaymentWhere,
         _sum: { amount: true },
+      }),
+      prisma.payment.aggregate({
+        where: {
+          ...realPaymentWhere,
+          OR: [
+            { paidAt: { gte: monthStart } },
+            { AND: [{ paidAt: null }, { createdAt: { gte: monthStart } }] },
+          ],
+        },
+        _sum: { amount: true },
+      }),
+      prisma.payment.findMany({
+        where: {
+          ...realPaymentWhere,
+          OR: [
+            { paidAt: { gte: sixMonthsStart } },
+            { AND: [{ paidAt: null }, { createdAt: { gte: sixMonthsStart } }] },
+          ],
+        },
+        select: { amount: true, paidAt: true, createdAt: true },
       }),
       prisma.auditLog.findMany({
         orderBy: { createdAt: "desc" },
@@ -229,6 +280,36 @@ export const adminService = {
       }),
     ]);
 
+    const monthBuckets = new Map<string, { revenue: number; count: number }>();
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      monthBuckets.set(key, { revenue: 0, count: 0 });
+    }
+    for (const p of sixMonthPayments) {
+      const dt = p.paidAt ?? p.createdAt;
+      const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+      const existing = monthBuckets.get(key);
+      if (existing) {
+        existing.revenue += Number(p.amount ?? 0);
+        existing.count += 1;
+      }
+    }
+    const monthlyRevenueChart = Array.from(monthBuckets.entries()).map(([month, v]) => {
+      const [y, m] = month.split("-").map(Number);
+      const label = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-IN", {
+        month: "short",
+        year: "2-digit",
+        timeZone: "UTC",
+      });
+      return {
+        month,
+        label,
+        revenue: Number(v.revenue.toFixed(2)),
+        count: v.count,
+      };
+    });
+
     return {
       stats: {
         totalJobSeekers,
@@ -238,15 +319,19 @@ export const adminService = {
         verifiedProfessionals,
         verifiedEmployers,
         publishedJobs,
+        pendingJobApprovals,
         totalApplications,
         pendingVerifications:
           pendingCredentials + pendingEmployerVerifications,
         pendingCredentials,
         pendingEmployerVerifications,
         activeSubscriptions,
+        expiringSubscriptions,
         upcomingEvents,
         confirmedRevenue: Number(confirmedRevenueAgg._sum.amount ?? 0),
+        monthlyConfirmedRevenue: Number(monthlyRevenueAgg._sum.amount ?? 0),
       },
+      monthlyRevenueChart,
       recentActivity: recentAuditLogs.map((log) => ({
         id: log.id,
         action: log.action,

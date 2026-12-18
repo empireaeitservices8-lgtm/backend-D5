@@ -1,5 +1,6 @@
 import { prisma } from "../config/database";
 import { AppError } from "../utils/AppError";
+import { entitlementService } from "./entitlement.service";
 import { profileService } from "./profile.service";
 
 export const dashboardOverviewService = {
@@ -18,7 +19,10 @@ export const dashboardOverviewService = {
       throw new AppError("Job seeker profile not found", 404);
     }
 
-    const fullProfile = await profileService.getProfile(userId);
+    const [fullProfile, entitlements] = await Promise.all([
+      profileService.getProfile(userId),
+      entitlementService.getEffectiveEntitlements(userId),
+    ]);
     const now = new Date();
 
     const [
@@ -26,10 +30,15 @@ export const dashboardOverviewService = {
       underReviewApplications,
       shortlistedApplications,
       upcomingInterviews,
+      totalInterviews,
       savedJobsCount,
       pendingInvitationsCount,
       unreadNotificationsCount,
       upcomingEventsCount,
+      resumesCount,
+      defaultResumeCount,
+      verifiedCredentialsCount,
+      pendingCredentialsCount,
       participantRows,
       recentApplications,
       recentNotifications,
@@ -51,6 +60,9 @@ export const dashboardOverviewService = {
           status: { in: ["SCHEDULED", "RESCHEDULED"] },
         },
       }),
+      prisma.interview.count({
+        where: { jobSeekerId: profile.id },
+      }),
       prisma.savedJob.count({
         where: { jobSeekerId: profile.id },
       }),
@@ -69,6 +81,21 @@ export const dashboardOverviewService = {
           userId,
           status: "REGISTERED",
           event: { startDate: { gte: now } },
+        },
+      }),
+      prisma.resume.count({
+        where: { jobSeekerId: profile.id, isArchived: false },
+      }),
+      prisma.resume.count({
+        where: { jobSeekerId: profile.id, isArchived: false, isDefault: true },
+      }),
+      prisma.credentialDocument.count({
+        where: { jobSeekerId: profile.id, status: "VERIFIED" },
+      }),
+      prisma.credentialDocument.count({
+        where: {
+          jobSeekerId: profile.id,
+          status: { in: ["PENDING", "UNDER_REVIEW"] },
         },
       }),
       prisma.conversationParticipant.findMany({
@@ -151,11 +178,32 @@ export const dashboardOverviewService = {
         profile.user.fullName.trim().split(/\s+/)[0] || "Professional",
       profileCompletion: fullProfile.profileCompletion,
       verificationStatus: profile.verificationStatus,
+      membership: {
+        hasActivePlan: entitlements.hasActivePlan,
+        planName: entitlements.planName,
+        planCode: entitlements.planCode,
+        endsAt: entitlements.endsAt,
+        applicationLimit: entitlements.applicationLimit,
+        applicationsUsed: entitlements.applicationsUsed,
+        applicationsRemaining: entitlements.applicationsRemaining,
+        isUnlimitedApplications: entitlements.isUnlimitedApplications,
+      },
+      resumeStatus: {
+        uploadedCount: resumesCount,
+        hasResume: resumesCount > 0,
+        hasDefaultResume: defaultResumeCount > 0,
+      },
+      credentialSummary: {
+        verificationStatus: profile.verificationStatus,
+        verifiedCount: verifiedCredentialsCount,
+        pendingCount: pendingCredentialsCount,
+      },
       stats: {
         totalApplications,
         underReviewApplications,
         shortlistedApplications,
         upcomingInterviews,
+        totalInterviews,
         savedJobsCount,
         pendingInvitationsCount,
         unreadMessagesCount,
@@ -209,16 +257,22 @@ export const dashboardOverviewService = {
     }
 
     const now = new Date();
+    const twentyEightDaysAgo = new Date(now.getTime() - 28 * 86400_000);
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 86400_000);
 
     const [
+      entitlements,
       jobCounts,
       appCounts,
       upcomingInterviews,
+      totalInterviews,
       unreadNotificationsCount,
       participantRows,
       recentApplications,
       upcomingInterviewList,
+      recentFourWeekApps,
     ] = await Promise.all([
+      entitlementService.getEffectiveEntitlements(userId),
       prisma.job.groupBy({
         by: ["status"],
         where: { employerId: employer.id },
@@ -237,6 +291,9 @@ export const dashboardOverviewService = {
           scheduledAt: { gte: now },
           status: { in: ["SCHEDULED", "RESCHEDULED"] },
         },
+      }),
+      prisma.interview.count({
+        where: { employerId: employer.id },
       }),
       prisma.notification.count({
         where: { userId, isRead: false },
@@ -283,10 +340,19 @@ export const dashboardOverviewService = {
           },
         },
       }),
+      prisma.jobApplication.findMany({
+        where: {
+          job: { employerId: employer.id },
+          appliedAt: { gte: twentyEightDaysAgo },
+        },
+        select: { appliedAt: true },
+      }),
     ]);
 
     const jobStats: Record<string, number> = {
       DRAFT: 0,
+      PENDING_APPROVAL: 0,
+      REJECTED: 0,
       PUBLISHED: 0,
       PAUSED: 0,
       CLOSED: 0,
@@ -340,24 +406,64 @@ export const dashboardOverviewService = {
       unreadMessagesCount = counts.reduce((sum, c) => sum + c, 0);
     }
 
+    const weeklyApplications = [0, 1, 2, 3].map((idx) => {
+      const start = new Date(twentyEightDaysAgo.getTime() + idx * 7 * 86400_000);
+      const end =
+        idx === 3
+          ? now
+          : new Date(twentyEightDaysAgo.getTime() + (idx + 1) * 7 * 86400_000);
+      const count = recentFourWeekApps.filter((a) =>
+        idx === 3
+          ? a.appliedAt >= start && a.appliedAt <= end
+          : a.appliedAt >= start && a.appliedAt < end
+      ).length;
+      const fmt = (d: Date) =>
+        d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+      return {
+        label: idx === 3 ? `Last 7d (${fmt(start)}–${fmt(end)})` : `${fmt(start)}–${fmt(end)}`,
+        startDate: start.toISOString(),
+        endDate: end.toISOString(),
+        count,
+      };
+    });
+    const applicationsLast7Days = recentFourWeekApps.filter(
+      (a) => a.appliedAt >= sevenDaysAgo
+    ).length;
+
     return {
       organizationName: employer.organizationName,
       contactName: employer.user.fullName,
       verificationStatus: employer.verificationStatus,
+      membership: {
+        hasActivePlan: entitlements.hasActivePlan,
+        planName: entitlements.planName,
+        planCode: entitlements.planCode,
+        endsAt: entitlements.endsAt,
+        jobPostLimit: entitlements.jobPostLimit,
+        jobPostsUsed: entitlements.jobPostsUsed,
+        jobPostsReserved: entitlements.jobPostsReserved,
+        jobPostsRemaining: entitlements.jobPostsRemaining,
+        isUnlimitedJobPosts: entitlements.isUnlimitedJobPosts,
+      },
       stats: {
         totalJobs,
         publishedJobs: jobStats.PUBLISHED,
+        pendingApprovalJobs: jobStats.PENDING_APPROVAL,
+        rejectedJobs: jobStats.REJECTED,
         draftJobs: jobStats.DRAFT,
         pausedJobs: jobStats.PAUSED,
         closedJobs: jobStats.CLOSED,
         totalApplications,
+        applicationsLast7Days,
         underReviewApplications: appStats.UNDER_REVIEW,
         shortlistedCandidates: appStats.SHORTLISTED,
         upcomingInterviews,
+        totalInterviews,
         selectedCandidates: appStats.SELECTED,
         unreadMessages: unreadMessagesCount,
         unreadNotifications: unreadNotificationsCount,
       },
+      weeklyApplications,
       jobStatusDistribution: jobStats,
       applicationStatusDistribution: appStats,
       recentApplications: recentApplications.map((a) => ({
