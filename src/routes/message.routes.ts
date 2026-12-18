@@ -8,6 +8,8 @@ import {
   sendConversationMessage,
   markConversationRead,
   markAllConversationsRead,
+  checkEmployerMessagingEligibility,
+  listShortlistedCandidatesForMessages,
 } from "../controllers/message.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
@@ -21,6 +23,16 @@ router.use(csrfProtection);
 
 router.get("/", listConversations);
 router.get("/summary", getMessageSummary);
+router.get(
+  "/employer-eligibility/:employerId",
+  authorize("JOB_SEEKER"),
+  checkEmployerMessagingEligibility
+);
+router.get(
+  "/shortlisted-candidates",
+  authorize("EMPLOYER"),
+  listShortlistedCandidatesForMessages
+);
 router.post("/", createConversation);
 router.patch("/read-all", markAllConversationsRead);
 router.get("/:id", getConversationDetails);

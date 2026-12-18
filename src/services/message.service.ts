@@ -31,6 +31,10 @@ const messagesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
 
+const shortlistedQuerySchema = z.object({
+  search: z.string().trim().max(120).optional(),
+});
+
 function getInitials(name: string) {
   return (
     name
@@ -42,34 +46,72 @@ function getInitials(name: string) {
   );
 }
 
-async function resolveTargetUserId(
+async function resolveTargetUser(
   participantId: string,
   type?: "EMPLOYER" | "PROFESSIONAL"
-): Promise<string> {
-  // Check if participantId is already a User.id
+) {
+  const userSelect = {
+    id: true,
+    role: true,
+    status: true,
+    jobSeekerProfile: {
+      select: { id: true, visibleToEmployers: true },
+    },
+    employerProfile: {
+      select: { id: true, verificationStatus: true },
+    },
+  } as const;
+
   const directUser = await prisma.user.findFirst({
     where: { id: participantId, status: "ACTIVE" },
-    select: { id: true },
+    select: userSelect,
   });
-  if (directUser) return directUser.id;
+  if (directUser) return directUser;
 
   if (type === "EMPLOYER" || !type) {
     const employer = await prisma.employerProfile.findUnique({
       where: { id: participantId },
-      select: { userId: true },
+      select: { user: { select: userSelect } },
     });
-    if (employer) return employer.userId;
+    if (employer?.user && employer.user.status === "ACTIVE") {
+      return employer.user;
+    }
   }
 
   if (type === "PROFESSIONAL" || !type) {
     const seeker = await prisma.jobSeekerProfile.findUnique({
       where: { id: participantId },
-      select: { userId: true },
+      select: { user: { select: userSelect } },
     });
-    if (seeker) return seeker.userId;
+    if (seeker?.user && seeker.user.status === "ACTIVE") {
+      return seeker.user;
+    }
   }
 
   throw new AppError("Recipient not found", 404);
+}
+
+async function hasJobSeekerEmployerRelationship(
+  jobSeekerProfileId: string,
+  employerProfileId: string
+): Promise<boolean> {
+  const [app, inv] = await Promise.all([
+    prisma.jobApplication.findFirst({
+      where: {
+        jobSeekerId: jobSeekerProfileId,
+        job: { employerId: employerProfileId },
+      },
+      select: { id: true },
+    }),
+    prisma.jobInvitation.findFirst({
+      where: {
+        jobSeekerId: jobSeekerProfileId,
+        employerId: employerProfileId,
+      },
+      select: { id: true },
+    }),
+  ]);
+  return Boolean(app || inv);
 }
 
 function formatParticipant(
@@ -286,15 +328,198 @@ export const messageService = {
     };
   },
 
+  async checkEmployerMessagingEligibility(userId: string, employerId: string) {
+    const [seekerUser, targetEmployer, entitlements] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          status: true,
+          role: true,
+          jobSeekerProfile: { select: { id: true } },
+        },
+      }),
+      prisma.employerProfile.findUnique({
+        where: { id: employerId },
+        select: {
+          id: true,
+          userId: true,
+          user: { select: { status: true } },
+        },
+      }),
+      entitlementService.getEffectiveEntitlements(userId),
+    ]);
+
+    if (
+      !seekerUser ||
+      seekerUser.status !== "ACTIVE" ||
+      seekerUser.role !== "JOB_SEEKER" ||
+      !seekerUser.jobSeekerProfile ||
+      !targetEmployer ||
+      targetEmployer.user.status !== "ACTIVE"
+    ) {
+      return {
+        canMessage: false,
+        hasRelationship: false,
+        hasChatAccess: Boolean(entitlements.chatAccess),
+        existingConversationId: null as string | null,
+      };
+    }
+
+    const [hasRelation, existingConv] = await Promise.all([
+      hasJobSeekerEmployerRelationship(
+        seekerUser.jobSeekerProfile.id,
+        targetEmployer.id
+      ),
+      prisma.conversation.findFirst({
+        where: {
+          AND: [
+            { participants: { some: { userId } } },
+            { participants: { some: { userId: targetEmployer.userId } } },
+          ],
+        },
+        select: { id: true },
+      }),
+    ]);
+
+    const allowedRelationship = hasRelation || Boolean(existingConv);
+    return {
+      canMessage: allowedRelationship && Boolean(entitlements.chatAccess),
+      hasRelationship: allowedRelationship,
+      hasChatAccess: Boolean(entitlements.chatAccess),
+      existingConversationId: existingConv?.id ?? null,
+    };
+  },
+
+  async listShortlistedCandidates(userId: string, query: unknown) {
+    const { search } = shortlistedQuerySchema.parse(query);
+    const [employer, entitlements] = await Promise.all([
+      prisma.employerProfile.findUnique({
+        where: { userId },
+        select: { id: true, user: { select: { status: true } } },
+      }),
+      entitlementService.getEffectiveEntitlements(userId),
+    ]);
+
+    if (!employer || employer.user.status !== "ACTIVE") {
+      throw new AppError("Employer profile not found", 404);
+    }
+
+    const applications = await prisma.jobApplication.findMany({
+      where: {
+        status: { in: ["SHORTLISTED", "INTERVIEW_SCHEDULED", "SELECTED"] },
+        job: { employerId: employer.id },
+        jobSeeker: {
+          user: { status: "ACTIVE" },
+          ...(search
+            ? {
+                OR: [
+                  { user: { fullName: { contains: search } } },
+                  { designation: { contains: search } },
+                  { specialty: { contains: search } },
+                ],
+              }
+            : {}),
+        },
+      },
+      orderBy: { updatedAt: "desc" },
+      select: {
+        status: true,
+        job: { select: { title: true } },
+        jobSeeker: {
+          select: {
+            id: true,
+            userId: true,
+            designation: true,
+            specialty: true,
+            user: { select: { fullName: true } },
+          },
+        },
+      },
+    });
+
+    // Deduplicate per candidate userId, keeping latest shortlisted application
+    const uniqueByUser = new Map<
+      string,
+      {
+        jobSeekerId: string;
+        userId: string;
+        fullName: string;
+        initials: string;
+        designation: string;
+        specialty: string;
+        jobTitle: string;
+        applicationStatus: string;
+      }
+    >();
+    for (const app of applications) {
+      if (uniqueByUser.has(app.jobSeeker.userId)) continue;
+      uniqueByUser.set(app.jobSeeker.userId, {
+        jobSeekerId: app.jobSeeker.id,
+        userId: app.jobSeeker.userId,
+        fullName: app.jobSeeker.user.fullName,
+        initials: getInitials(app.jobSeeker.user.fullName),
+        designation:
+          app.jobSeeker.designation || "Healthcare Professional",
+        specialty: app.jobSeeker.specialty || "Healthcare",
+        jobTitle: app.job.title,
+        applicationStatus: app.status,
+      });
+    }
+
+    const candidateUserIds = Array.from(uniqueByUser.keys());
+    const existingConvByUserId = new Map<string, string>();
+    if (candidateUserIds.length > 0) {
+      const myConvs = await prisma.conversationParticipant.findMany({
+        where: { userId },
+        select: {
+          conversation: {
+            select: {
+              id: true,
+              participants: { select: { userId: true } },
+            },
+          },
+        },
+      });
+      for (const row of myConvs) {
+        const other = row.conversation.participants.find(
+          (p) => p.userId !== userId && uniqueByUser.has(p.userId)
+        );
+        if (other && !existingConvByUserId.has(other.userId)) {
+          existingConvByUserId.set(other.userId, row.conversation.id);
+        }
+      }
+    }
+
+    return {
+      chatAccess: Boolean(entitlements.chatAccess),
+      hasActivePlan: Boolean(entitlements.hasActivePlan),
+      items: Array.from(uniqueByUser.values()).map((c) => ({
+        ...c,
+        existingConversationId: existingConvByUserId.get(c.userId) ?? null,
+      })),
+    };
+  },
+
   async createOrGetConversation(userId: string, body: unknown) {
     await entitlementService.assertCapability(prisma, userId, "chatAccess");
     const payload = createConversationSchema.parse(body);
-    const targetUserId = await resolveTargetUserId(
-      payload.participantId,
-      payload.type
-    );
 
-    if (targetUserId === userId) {
+    const sender = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        role: true,
+        status: true,
+        jobSeekerProfile: { select: { id: true } },
+        employerProfile: { select: { id: true, verificationStatus: true } },
+      },
+    });
+    if (!sender || sender.status !== "ACTIVE") {
+      throw new AppError("Active account required", 403);
+    }
+
+    const target = await resolveTargetUser(payload.participantId, payload.type);
+    if (target.id === userId) {
       throw new AppError("You cannot start a conversation with yourself", 400);
     }
 
@@ -302,7 +527,7 @@ export const messageService = {
       where: {
         AND: [
           { participants: { some: { userId } } },
-          { participants: { some: { userId: targetUserId } } },
+          { participants: { some: { userId: target.id } } },
         ],
       },
       select: { id: true },
@@ -312,16 +537,107 @@ export const messageService = {
       return this.getConversationDetails(userId, existing.id);
     }
 
-    const created = await prisma.conversation.create({
-      data: {
-        participants: {
-          create: [{ userId }, { userId: targetUserId }],
+    // Authorize new conversation based on recruitment relationship & privacy rules
+    if (sender.role === "JOB_SEEKER" && target.role === "EMPLOYER") {
+      if (!sender.jobSeekerProfile || !target.employerProfile) {
+        throw new AppError("Unable to verify recruitment relationship", 403);
+      }
+      const allowed = await hasJobSeekerEmployerRelationship(
+        sender.jobSeekerProfile.id,
+        target.employerProfile.id
+      );
+      if (!allowed) {
+        throw new AppError(
+          "You can only start conversations with employers you have applied to or received a job invitation from.",
+          403
+        );
+      }
+    } else if (sender.role === "JOB_SEEKER" && target.role === "JOB_SEEKER") {
+      if (!sender.jobSeekerProfile || !target.jobSeekerProfile) {
+        throw new AppError("Unable to verify professional profile", 403);
+      }
+      const connected = await prisma.professionalConnection.findFirst({
+        where: {
+          status: "ACCEPTED",
+          OR: [
+            {
+              requesterId: sender.jobSeekerProfile.id,
+              recipientId: target.jobSeekerProfile.id,
+            },
+            {
+              requesterId: target.jobSeekerProfile.id,
+              recipientId: sender.jobSeekerProfile.id,
+            },
+          ],
         },
-      },
-      select: { id: true },
+        select: { id: true },
+      });
+      if (!connected) {
+        throw new AppError(
+          "Connect with this healthcare professional before starting a conversation.",
+          403
+        );
+      }
+    } else if (sender.role === "EMPLOYER" && target.role === "JOB_SEEKER") {
+      if (!sender.employerProfile || !target.jobSeekerProfile) {
+        throw new AppError("Unable to verify candidate relationship", 403);
+      }
+      const [hasRelation, savedCandidate, empEntitlements] = await Promise.all([
+        hasJobSeekerEmployerRelationship(
+          target.jobSeekerProfile.id,
+          sender.employerProfile.id
+        ),
+        prisma.savedCandidate.findFirst({
+          where: {
+            employerId: sender.employerProfile.id,
+            jobSeekerId: target.jobSeekerProfile.id,
+          },
+          select: { id: true },
+        }),
+        entitlementService.getEffectiveEntitlements(sender.id),
+      ]);
+
+      const allowedViaTalentSearch =
+        Boolean(target.jobSeekerProfile.visibleToEmployers) &&
+        Boolean(empEntitlements.talentSearchAccess);
+
+      if (!hasRelation && !savedCandidate && !allowedViaTalentSearch) {
+        throw new AppError(
+          "You can only message applicants, saved candidates, or visible professionals via Talent Search.",
+          403
+        );
+      }
+    } else {
+      throw new AppError(
+        "Direct messaging is not permitted between these account types.",
+        403
+      );
+    }
+
+    const conversationId = await prisma.$transaction(async (tx) => {
+      const recheck = await tx.conversation.findFirst({
+        where: {
+          AND: [
+            { participants: { some: { userId } } },
+            { participants: { some: { userId: target.id } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (recheck) return recheck.id;
+
+      const created = await tx.conversation.create({
+        data: {
+          participants: {
+            create: [{ userId }, { userId: target.id }],
+          },
+        },
+        select: { id: true },
+      });
+      return created.id;
     });
 
-    return this.getConversationDetails(userId, created.id);
+    return this.getConversationDetails(userId, conversationId);
   },
 
   async getConversationDetails(userId: string, conversationId: string) {

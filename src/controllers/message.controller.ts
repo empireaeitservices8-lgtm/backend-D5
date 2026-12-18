@@ -108,6 +108,41 @@ export const markConversationRead = async (
   }
 };
 
+export const checkEmployerMessagingEligibility = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const employerId = getParamId(req, "employerId", "Employer ID");
+    const data = await messageService.checkEmployerMessagingEligibility(
+      user.id,
+      employerId
+    );
+    sendSuccess(res, "Employer messaging eligibility checked", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listShortlistedCandidatesForMessages = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const data = await messageService.listShortlistedCandidates(
+      user.id,
+      req.query
+    );
+    sendSuccess(res, "Shortlisted candidates retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const markAllConversationsRead = async (
   req: Request,
   res: Response,
