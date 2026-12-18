@@ -4,6 +4,7 @@ import { AppError } from "../utils/AppError";
 import {
   RESUME_MAX_SIZE_BYTES,
   VERIFICATION_DOC_MAX_SIZE_BYTES,
+  CHAT_ATTACHMENT_MAX_SIZE_BYTES,
 } from "../utils/storage";
 
 const allowedMimeTypes = [
@@ -17,6 +18,18 @@ const allowedCredentialMimeTypes = [
   "image/jpeg",
   "image/png",
 ];
+
+const allowedChatAttachmentMimeTypes = new Map<string, string[]>([
+  ["application/pdf", [".pdf"]],
+  ["image/jpeg", [".jpg", ".jpeg"]],
+  ["image/png", [".png"]],
+  ["image/webp", [".webp"]],
+  ["application/msword", [".doc"]],
+  [
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    [".docx"],
+  ],
+]);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -80,6 +93,27 @@ const documentUpload = multer({
   },
 });
 
+const chatAttachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: CHAT_ATTACHMENT_MAX_SIZE_BYTES,
+    files: 1,
+  },
+  fileFilter: (_req, file, callback) => {
+    const allowedExts = allowedChatAttachmentMimeTypes.get(file.mimetype);
+    const lowerName = file.originalname.toLowerCase();
+    if (!allowedExts || !allowedExts.some((ext) => lowerName.endsWith(ext))) {
+      return callback(
+        new AppError(
+          "Only PDF, JPG, PNG, WEBP, DOC and DOCX attachments are allowed",
+          400
+        )
+      );
+    }
+    callback(null, true);
+  },
+});
+
 function wrapMulter(
   middleware: ReturnType<ReturnType<typeof multer>["single"]>,
   sizeMessage: string
@@ -130,4 +164,9 @@ export const uploadResumeFile = wrapMulter(
 export const uploadVerificationDoc = wrapMulter(
   documentUpload.single("document"),
   "Verification document must not exceed 5 MB"
+);
+
+export const uploadChatAttachment = wrapMulter(
+  chatAttachmentUpload.single("attachment"),
+  "Attachment must not exceed 5 MB"
 );

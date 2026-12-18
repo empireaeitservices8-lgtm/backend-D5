@@ -1,9 +1,16 @@
+import path from "node:path";
 import { z } from "zod";
 import { prisma } from "../config/database";
+import { Prisma } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
 import { entitlementService } from "./entitlement.service";
 import { createNotification } from "./notification.service";
 import { recordAuditLog } from "./audit.service";
+import { savePrivateFile } from "../utils/storage";
+import {
+  emitToUser,
+  isUserOnline,
+} from "../realtime/emitter";
 
 const conversationQuerySchema = z.object({
   search: z.string().trim().optional(),
@@ -23,9 +30,124 @@ const sendMessageSchema = z.object({
   content: z
     .string()
     .trim()
-    .min(1, "Message content is required")
-    .max(2000, "Message must not exceed 2000 characters"),
+    .max(2000, "Message must not exceed 2000 characters")
+    .optional()
+    .default(""),
+  clientMessageId: z.string().trim().min(1).max(64).optional(),
 });
+
+function validateChatAttachmentBuffer(
+  buffer: Buffer,
+  mimetype: string,
+  originalName: string
+): string {
+  if (!buffer || buffer.length === 0) {
+    throw new AppError("Uploaded attachment file is empty.", 400);
+  }
+  const ext = path.extname(originalName).replace(".", "").toLowerCase();
+  if (mimetype === "application/pdf" && ext === "pdf") {
+    if (buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+      throw new AppError("Invalid PDF attachment file.", 400);
+    }
+    return "pdf";
+  }
+  if (mimetype === "image/jpeg" && (ext === "jpg" || ext === "jpeg")) {
+    if (!(buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)) {
+      throw new AppError("Invalid JPEG attachment image.", 400);
+    }
+    return ext;
+  }
+  if (mimetype === "image/png" && ext === "png") {
+    if (
+      !(
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47
+      )
+    ) {
+      throw new AppError("Invalid PNG attachment image.", 400);
+    }
+    return "png";
+  }
+  if (mimetype === "image/webp" && ext === "webp") {
+    if (
+      buffer.subarray(0, 4).toString("ascii") !== "RIFF" ||
+      buffer.subarray(8, 12).toString("ascii") !== "WEBP"
+    ) {
+      throw new AppError("Invalid WEBP attachment image.", 400);
+    }
+    return "webp";
+  }
+  if (
+    mimetype ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" &&
+    ext === "docx"
+  ) {
+    if (!(buffer[0] === 0x50 && buffer[1] === 0x4b)) {
+      throw new AppError("Invalid DOCX document attachment.", 400);
+    }
+    return "docx";
+  }
+  if (mimetype === "application/msword" && ext === "doc") {
+    if (
+      !(
+        buffer[0] === 0xd0 &&
+        buffer[1] === 0xcf &&
+        buffer[2] === 0x11 &&
+        buffer[3] === 0xe0
+      )
+    ) {
+      throw new AppError("Invalid DOC document attachment.", 400);
+    }
+    return "doc";
+  }
+  throw new AppError("Unsupported attachment file type.", 400);
+}
+
+function formatMessageRecord(
+  msg: {
+    id: string;
+    conversationId: string;
+    senderUserId: string;
+    content: string;
+    attachmentName?: string | null;
+    attachmentMimeType?: string | null;
+    attachmentSizeBytes?: number | null;
+    createdAt: Date;
+  },
+  viewerUserId: string,
+  peerLastReadAt?: Date | null,
+  viewerLastReadAt?: Date | null
+) {
+  return {
+    id: msg.id,
+    conversationId: msg.conversationId,
+    sender: (msg.senderUserId === viewerUserId
+      ? "SELF"
+      : "OTHER") as "SELF" | "OTHER",
+    content: msg.content,
+    ...(msg.attachmentName && msg.attachmentMimeType
+      ? {
+          attachment: {
+            fileName: msg.attachmentName,
+            mimeType: msg.attachmentMimeType,
+            sizeBytes: msg.attachmentSizeBytes ?? 0,
+            isImage: msg.attachmentMimeType.startsWith("image/"),
+          },
+        }
+      : {}),
+    createdAt: msg.createdAt.toISOString(),
+    readAt:
+      msg.senderUserId === viewerUserId
+        ? peerLastReadAt && peerLastReadAt >= msg.createdAt
+          ? peerLastReadAt.toISOString()
+          : undefined
+        : viewerLastReadAt && viewerLastReadAt >= msg.createdAt
+          ? viewerLastReadAt.toISOString()
+          : undefined,
+  };
+}
 
 const messagesQuerySchema = z.object({
   cursor: z.string().uuid().optional(),
@@ -164,6 +286,7 @@ function formatParticipant(
     fullName: string;
     role: string;
     isVerified: boolean;
+    lastActiveAt?: Date | null;
     jobSeekerProfile: {
       id: string;
       designation: string | null;
@@ -179,6 +302,11 @@ function formatParticipant(
     } | null;
   }
 ) {
+  const online = isUserOnline(otherUser.id);
+  const lastSeenAt = otherUser.lastActiveAt
+    ? otherUser.lastActiveAt.toISOString()
+    : undefined;
+
   if (otherUser.role === "EMPLOYER" && otherUser.employerProfile) {
     return {
       id: otherUser.employerProfile.id,
@@ -192,6 +320,8 @@ function formatParticipant(
       type: "EMPLOYER" as const,
       isVerified:
         otherUser.employerProfile.verificationStatus === "VERIFIED",
+      isOnline: online,
+      lastSeenAt,
     };
   }
 
@@ -208,6 +338,8 @@ function formatParticipant(
     isVerified:
       otherUser.jobSeekerProfile?.verificationStatus === "VERIFIED" ||
       otherUser.isVerified,
+    isOnline: online,
+    lastSeenAt,
   };
 }
 
@@ -229,6 +361,7 @@ export const messageService = {
                     fullName: true,
                     role: true,
                     isVerified: true,
+                    lastActiveAt: true,
                     jobSeekerProfile: {
                       select: {
                         id: true,
@@ -290,24 +423,14 @@ export const messageService = {
 
         const orderedMessages = [...m.conversation.messages]
           .reverse()
-          .map((msg) => ({
-            id: msg.id,
-            conversationId: msg.conversationId,
-            sender: (msg.senderUserId === userId
-              ? "SELF"
-              : "OTHER") as "SELF" | "OTHER",
-            content: msg.content,
-            createdAt: msg.createdAt.toISOString(),
-            readAt:
-              msg.senderUserId === userId
-                ? otherMember.lastReadAt &&
-                  otherMember.lastReadAt >= msg.createdAt
-                  ? otherMember.lastReadAt.toISOString()
-                  : undefined
-                : m.lastReadAt && m.lastReadAt >= msg.createdAt
-                  ? m.lastReadAt.toISOString()
-                  : undefined,
-          }));
+          .map((msg) =>
+            formatMessageRecord(
+              msg,
+              userId,
+              otherMember.lastReadAt,
+              m.lastReadAt
+            )
+          );
 
         return {
           id: m.conversation.id,
@@ -730,6 +853,7 @@ export const messageService = {
                     fullName: true,
                     role: true,
                     isVerified: true,
+                    lastActiveAt: true,
                     jobSeekerProfile: {
                       select: {
                         id: true,
@@ -786,15 +910,14 @@ export const messageService = {
     return {
       id: membership.conversation.id,
       participant: formatParticipant(otherMember.user),
-      messages: membership.conversation.messages.map((msg) => ({
-        id: msg.id,
-        conversationId: msg.conversationId,
-        sender: (msg.senderUserId === userId
-          ? "SELF"
-          : "OTHER") as "SELF" | "OTHER",
-        content: msg.content,
-        createdAt: msg.createdAt.toISOString(),
-      })),
+      messages: membership.conversation.messages.map((msg) =>
+        formatMessageRecord(
+          msg,
+          userId,
+          otherMember.lastReadAt,
+          membership.lastReadAt
+        )
+      ),
       unreadCount,
       isBlockedByMe: blockFlags.isBlockedByMe,
       hasBlockedMe: blockFlags.hasBlockedMe,
@@ -806,15 +929,15 @@ export const messageService = {
   async getMessages(userId: string, conversationId: string, query: unknown) {
     const { cursor, limit } = messagesQuerySchema.parse(query);
 
-    const membership = await prisma.conversationParticipant.findUnique({
-      where: {
-        conversationId_userId: { conversationId, userId },
-      },
-      select: { id: true },
+    const participants = await prisma.conversationParticipant.findMany({
+      where: { conversationId },
+      select: { userId: true, lastReadAt: true },
     });
+    const membership = participants.find((p) => p.userId === userId);
     if (!membership) {
       throw new AppError("Conversation not found", 404);
     }
+    const otherMember = participants.find((p) => p.userId !== userId);
 
     const rows = await prisma.message.findMany({
       where: { conversationId },
@@ -827,23 +950,38 @@ export const messageService = {
     const sliced = hasMore ? rows.slice(0, limit) : rows;
 
     return {
-      items: [...sliced].reverse().map((msg) => ({
-        id: msg.id,
-        conversationId: msg.conversationId,
-        sender: (msg.senderUserId === userId
-          ? "SELF"
-          : "OTHER") as "SELF" | "OTHER",
-        content: msg.content,
-        createdAt: msg.createdAt.toISOString(),
-      })),
+      items: [...sliced]
+        .reverse()
+        .map((msg) =>
+          formatMessageRecord(
+            msg,
+            userId,
+            otherMember?.lastReadAt,
+            membership.lastReadAt
+          )
+        ),
       nextCursor: hasMore ? sliced[sliced.length - 1]?.id ?? null : null,
       hasMore,
     };
   },
 
-  async sendMessage(userId: string, conversationId: string, body: unknown) {
+  async sendMessage(
+    userId: string,
+    conversationId: string,
+    body: unknown,
+    file?: Express.Multer.File
+  ) {
     await entitlementService.assertCapability(prisma, userId, "chatAccess");
-    const { content } = sendMessageSchema.parse(body);
+    const parsed = sendMessageSchema.parse(body ?? {});
+    const content = parsed.content.trim();
+    const clientMessageId = parsed.clientMessageId;
+
+    if (!content && !file) {
+      throw new AppError(
+        "Message text or an attachment is required.",
+        400
+      );
+    }
 
     const participants = await prisma.conversationParticipant.findMany({
       where: { conversationId },
@@ -881,63 +1019,189 @@ export const messageService = {
       }
     }
 
-    const msg = await prisma.$transaction(async (tx) => {
-      const created = await tx.message.create({
-        data: {
-          conversationId,
-          senderUserId: userId,
-          content,
-        },
+    // Idempotent duplicate protection on socket retry / reconnect
+    if (clientMessageId) {
+      const existingDup = await prisma.message.findFirst({
+        where: { conversationId, senderUserId: userId, clientMessageId },
       });
-
-      const now = new Date();
-      await tx.conversation.update({
-        where: { id: conversationId },
-        data: { lastMessageAt: now },
-      });
-
-      await tx.conversationParticipant.update({
-        where: { id: senderMember.id },
-        data: { lastReadAt: now },
-      });
-
-      for (const other of otherMembers) {
-        const targetPath =
-          other.user.role === "EMPLOYER"
-            ? "/employer/messages"
-            : "/job-seeker/messages";
-
-        await createNotification(tx, {
-          userId: other.userId,
-          type: "NEW_MESSAGE",
-          title: `New message from ${senderMember.user.fullName}`,
-          message: content.slice(0, 120),
-          link: targetPath,
-          entityType: "Conversation",
-          entityId: conversationId,
-        });
+      if (existingDup) {
+        return formatMessageRecord(existingDup, userId);
       }
+    }
 
-      return created;
+    let attachmentMeta: {
+      attachmentName: string;
+      attachmentPath: string;
+      attachmentMimeType: string;
+      attachmentSizeBytes: number;
+    } | null = null;
+
+    if (file) {
+      const ext = validateChatAttachmentBuffer(
+        file.buffer,
+        file.mimetype,
+        file.originalname
+      );
+      const saved = await savePrivateFile({
+        folder: "chat-attachments",
+        ownerId: userId,
+        originalName: file.originalname,
+        buffer: file.buffer,
+        extension: ext,
+      });
+      attachmentMeta = {
+        attachmentName: saved.safeFileName,
+        attachmentPath: saved.storagePath,
+        attachmentMimeType: file.mimetype,
+        attachmentSizeBytes: file.size,
+      };
+    }
+
+    let msg;
+    try {
+      msg = await prisma.$transaction(async (tx) => {
+        const created = await tx.message.create({
+          data: {
+            conversationId,
+            senderUserId: userId,
+            content: content || (attachmentMeta ? `Sent attachment: ${attachmentMeta.attachmentName}` : ""),
+            clientMessageId: clientMessageId ?? null,
+            ...(attachmentMeta ?? {}),
+          },
+        });
+
+        const now = new Date();
+        await tx.conversation.update({
+          where: { id: conversationId },
+          data: { lastMessageAt: now },
+        });
+
+        await tx.conversationParticipant.update({
+          where: { id: senderMember.id },
+          data: { lastReadAt: now },
+        });
+
+        await tx.user.update({
+          where: { id: userId },
+          data: { lastActiveAt: now },
+        });
+
+        const notifPreview =
+          content.slice(0, 120) ||
+          (attachmentMeta ? `Attachment: ${attachmentMeta.attachmentName}` : "New message");
+
+        for (const other of otherMembers) {
+          const targetPath =
+            other.user.role === "EMPLOYER"
+              ? "/employer/messages"
+              : "/job-seeker/messages";
+
+          await createNotification(tx, {
+            userId: other.userId,
+            type: "NEW_MESSAGE",
+            title: `New message from ${senderMember.user.fullName}`,
+            message: notifPreview,
+            link: targetPath,
+            entityType: "Conversation",
+            entityId: conversationId,
+          });
+        }
+
+        return created;
+      });
+    } catch (err) {
+      if (
+        clientMessageId &&
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002"
+      ) {
+        const existingDup = await prisma.message.findFirst({
+          where: { conversationId, senderUserId: userId, clientMessageId },
+        });
+        if (existingDup) {
+          return formatMessageRecord(existingDup, userId);
+        }
+      }
+      throw err;
+    }
+
+    const selfPayload = formatMessageRecord(msg, userId);
+    const peerPayload = (peerId: string) => formatMessageRecord(msg, peerId);
+
+    emitToUser(userId, "message:new", {
+      conversationId,
+      message: selfPayload,
+    });
+    for (const other of otherMembers) {
+      emitToUser(other.userId, "message:new", {
+        conversationId,
+        message: peerPayload(other.userId),
+      });
+      emitToUser(other.userId, "conversation:updated", { conversationId });
+    }
+    emitToUser(userId, "conversation:updated", { conversationId });
+
+    return selfPayload;
+  },
+
+  async getAttachmentStreamInfo(
+    userId: string,
+    conversationId: string,
+    messageId: string
+  ) {
+    const membership = await prisma.conversationParticipant.findUnique({
+      where: {
+        conversationId_userId: { conversationId, userId },
+      },
+      select: { id: true },
+    });
+    if (!membership) {
+      throw new AppError("Conversation not found", 404);
+    }
+
+    const message = await prisma.message.findFirst({
+      where: { id: messageId, conversationId },
+      select: {
+        id: true,
+        attachmentName: true,
+        attachmentPath: true,
+        attachmentMimeType: true,
+      },
     });
 
+    if (!message || !message.attachmentPath || !message.attachmentName) {
+      throw new AppError("Message attachment not found", 404);
+    }
+
     return {
-      id: msg.id,
-      conversationId: msg.conversationId,
-      sender: "SELF" as const,
-      content: msg.content,
-      createdAt: msg.createdAt.toISOString(),
+      storagePath: message.attachmentPath,
+      fileName: message.attachmentName,
+      mimeType: message.attachmentMimeType || "application/octet-stream",
     };
   },
 
   async markAsRead(userId: string, conversationId: string) {
+    const readAt = new Date();
     const updated = await prisma.conversationParticipant.updateMany({
       where: { conversationId, userId },
-      data: { lastReadAt: new Date() },
+      data: { lastReadAt: readAt },
     });
     if (updated.count === 0) {
       throw new AppError("Conversation not found", 404);
     }
+
+    const others = await prisma.conversationParticipant.findMany({
+      where: { conversationId, userId: { not: userId } },
+      select: { userId: true },
+    });
+    for (const peer of others) {
+      emitToUser(peer.userId, "conversation:read_receipt", {
+        conversationId,
+        readerUserId: userId,
+        readAt: readAt.toISOString(),
+      });
+    }
+    emitToUser(userId, "conversation:updated", { conversationId });
   },
 
   async markAllAsRead(userId: string) {

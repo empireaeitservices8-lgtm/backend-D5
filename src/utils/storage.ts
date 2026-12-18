@@ -30,6 +30,7 @@ export const RESUME_MAX_SIZE_BYTES =
 export const MAX_RESUMES_PER_USER =
   Number(process.env.MAX_RESUMES_PER_USER) || 5;
 export const VERIFICATION_DOC_MAX_SIZE_BYTES = 5 * 1024 * 1024;
+export const CHAT_ATTACHMENT_MAX_SIZE_BYTES = 5 * 1024 * 1024;
 export const MAX_CREDENTIALS_PER_USER = 20;
 export const MAX_EMPLOYER_DOCS_PER_ORG = 15;
 
@@ -76,7 +77,7 @@ export async function privateFileExists(
 }
 
 export async function savePrivateFile(options: {
-  folder: "resumes" | "credentials" | "employer-docs";
+  folder: "resumes" | "credentials" | "employer-docs" | "chat-attachments";
   ownerId: string;
   originalName: string;
   buffer: Buffer;

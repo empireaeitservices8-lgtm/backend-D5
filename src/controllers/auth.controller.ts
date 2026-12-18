@@ -349,3 +349,23 @@ export const deactivateAccount = async (
     next(error);
   }
 };
+
+export const getSocketToken = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    if (!req.user) {
+      throw new AppError("Authentication required.", 401);
+    }
+    const token = authService.issueSocketToken(req.user);
+    res.status(200).json({
+      success: true,
+      message: "Socket authentication token issued.",
+      data: { token },
+    });
+  } catch (error) {
+    next(error);
+  }
+};

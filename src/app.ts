@@ -5,6 +5,7 @@ import morgan from "morgan";
 import cookieParser from "cookie-parser";
 
 import { env } from "./config/env";
+import { isAllowedCorsOrigin } from "./config/cors";
 import { AppError } from "./utils/AppError";
 
 import apiRoutes from "./routes";
@@ -38,29 +39,10 @@ app.use(helmet());
 
 // Frontend communication
 
-const primaryFrontendOrigin = new URL(
-  env.FRONTEND_URL
-).origin;
-
-const allowedOrigins = new Set<string>([
-  primaryFrontendOrigin,
-  ...(env.NODE_ENV === "development"
-    ? [
-        "http://localhost:3000",
-        "http://localhost:3001",
-        "http://localhost:3002",
-        "http://localhost:3003",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:3001",
-        "http://127.0.0.1:3002",
-      ]
-    : []),
-]);
-
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.has(origin)) {
+      if (isAllowedCorsOrigin(origin)) {
         callback(null, true);
         return;
       }

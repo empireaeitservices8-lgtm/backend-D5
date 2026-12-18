@@ -19,6 +19,8 @@ import {
 import {
   generateAccessToken,
   verifyAccessToken,
+  generateSocketToken,
+  verifySocketToken,
   getTokenExpiry,
   hashToken,
   generateResetToken,
@@ -318,6 +320,50 @@ export const authService = {
       role: session.user.role,
       sessionId: session.id,
     };
+  },
+
+  async validateSocketToken(token: string): Promise<AuthenticatedUser> {
+    let payload;
+    try {
+      payload = verifySocketToken(token);
+    } catch {
+      throw new AppError("Invalid or expired socket token.", 401);
+    }
+
+    const session = await sessionRepository.findById(payload.sessionId);
+    if (
+      !session ||
+      session.userId !== payload.userId ||
+      session.revokedAt ||
+      session.expiresAt <= new Date()
+    ) {
+      throw new AppError("Your session has expired. Please log in again.", 401);
+    }
+
+    if (session.user.status !== "ACTIVE") {
+      throw new AppError("Your account is not active.", 403);
+    }
+
+    if (session.user.role !== payload.role) {
+      throw new AppError(
+        "Your account permissions have changed. Please log in again.",
+        401
+      );
+    }
+
+    return {
+      id: session.user.id,
+      role: session.user.role,
+      sessionId: session.id,
+    };
+  },
+
+  issueSocketToken(user: AuthenticatedUser): string {
+    return generateSocketToken({
+      userId: user.id,
+      role: user.role,
+      sessionId: user.sessionId,
+    });
   },
 
   // ========================================

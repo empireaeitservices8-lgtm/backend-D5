@@ -71,3 +71,36 @@ export const hashToken = (token: string): string => {
 export const generateResetToken = (): string => {
   return randomBytes(32).toString("hex");
 };
+
+export const generateSocketToken = (payload: JwtPayload): string => {
+  return jwt.sign({ ...payload, purpose: "socket" }, env.JWT_SECRET, {
+    expiresIn: "2m",
+    algorithm: "HS256",
+    issuer: JWT_ISSUER,
+    audience: "d5-connect-socket",
+  });
+};
+
+export const verifySocketToken = (token: string): JwtPayload => {
+  const decoded = jwt.verify(token, env.JWT_SECRET, {
+    algorithms: ["HS256"],
+    issuer: JWT_ISSUER,
+    audience: "d5-connect-socket",
+  });
+
+  if (
+    typeof decoded === "string" ||
+    decoded.purpose !== "socket" ||
+    typeof decoded.userId !== "string" ||
+    typeof decoded.sessionId !== "string" ||
+    !["JOB_SEEKER", "EMPLOYER", "ADMIN"].includes(decoded.role)
+  ) {
+    throw new Error("Invalid socket authentication token.");
+  }
+
+  return {
+    userId: decoded.userId,
+    role: decoded.role,
+    sessionId: decoded.sessionId,
+  };
+};

@@ -5,6 +5,7 @@ import {
   register,
   login,
   getCurrentUser,
+  getSocketToken,
   logout,
   logoutAll,
   forgotPassword,
@@ -69,6 +70,12 @@ router.get(
   "/me",
   authenticate,
   getCurrentUser
+);
+
+router.get(
+  "/socket-token",
+  authenticate,
+  getSocketToken
 );
 
 router.post(

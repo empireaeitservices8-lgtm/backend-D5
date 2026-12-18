@@ -6,6 +6,7 @@ import {
   getConversationDetails,
   getConversationMessages,
   sendConversationMessage,
+  downloadMessageAttachment,
   markConversationRead,
   markAllConversationsRead,
   checkEmployerMessagingEligibility,
@@ -17,6 +18,7 @@ import {
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
 import { csrfProtection } from "../middleware/csrf.middleware";
+import { uploadChatAttachment } from "../middleware/upload.middleware";
 
 const router = Router();
 
@@ -40,7 +42,8 @@ router.post("/", createConversation);
 router.patch("/read-all", markAllConversationsRead);
 router.get("/:id", getConversationDetails);
 router.get("/:id/messages", getConversationMessages);
-router.post("/:id/messages", sendConversationMessage);
+router.post("/:id/messages", uploadChatAttachment, sendConversationMessage);
+router.get("/:id/messages/:messageId/attachment", downloadMessageAttachment);
 router.patch("/:id/read", markConversationRead);
 router.post("/:id/block", blockConversationParticipant);
 router.delete("/:id/block", unblockConversationParticipant);

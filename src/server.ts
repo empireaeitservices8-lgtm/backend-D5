@@ -1,10 +1,11 @@
-import type { Server } from "node:http";
+import http, { type Server } from "node:http";
 import app from "./app";
 import { env } from "./config/env";
 import {
   connectDatabase,
   closeDatabase,
 } from "./config/database";
+import { initSocketServer } from "./realtime/socket";
 
 let server: Server | null = null;
 
@@ -55,7 +56,10 @@ async function startServer() {
     process.exit(1);
   }
 
-  server = app.listen(env.PORT, () => {
+  const httpServer = http.createServer(app);
+  initSocketServer(httpServer);
+
+  server = httpServer.listen(env.PORT, () => {
     console.log("");
     console.log("====================================");
     console.log("      D5 CONNECT BACKEND");

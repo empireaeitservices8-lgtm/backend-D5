@@ -5,6 +5,7 @@ import {
   type NotificationType,
 } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
+import { emitToUser } from "../realtime/emitter";
 
 export const notificationQuerySchema = z.object({
   unreadOnly: z
@@ -41,7 +42,25 @@ export async function createNotification(
   db: DbClient,
   input: CreateNotificationInput
 ) {
-  return db.notification.create({
+  const dedupeMs = input.type === "NEW_MESSAGE" ? 3_000 : 30_000;
+  const recentDuplicate = await db.notification.findFirst({
+    where: {
+      userId: input.userId,
+      type: input.type,
+      title: input.title,
+      message: input.message,
+      entityType: input.entityType ?? null,
+      entityId: input.entityId ?? null,
+      createdAt: { gte: new Date(Date.now() - dedupeMs) },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  if (recentDuplicate) {
+    return recentDuplicate;
+  }
+
+  const created = await db.notification.create({
     data: {
       userId: input.userId,
       type: input.type,
@@ -52,6 +71,29 @@ export async function createNotification(
       entityId: input.entityId ?? null,
     },
   });
+
+  setTimeout(() => {
+    emitToUser(input.userId, "notification:new", {
+      id: created.id,
+      type: created.type,
+      title: created.title,
+      message: created.message,
+      link: created.link,
+      entityType: created.entityType,
+      entityId: created.entityId,
+      isRead: created.isRead,
+      readAt: created.readAt ? created.readAt.toISOString() : null,
+      createdAt: created.createdAt.toISOString(),
+    });
+    prisma.notification
+      .count({ where: { userId: input.userId, isRead: false } })
+      .then((unreadCount) => {
+        emitToUser(input.userId, "notification:unread_count", { unreadCount });
+      })
+      .catch(() => {});
+  }, 25);
+
+  return created;
 }
 
 export const notificationService = {
@@ -107,10 +149,19 @@ export const notificationService = {
       return existing;
     }
 
-    return prisma.notification.update({
+    const updated = await prisma.notification.update({
       where: { id: existing.id },
       data: { isRead: true, readAt: new Date() },
     });
+
+    prisma.notification
+      .count({ where: { userId, isRead: false } })
+      .then((unreadCount) => {
+        emitToUser(userId, "notification:unread_count", { unreadCount });
+      })
+      .catch(() => {});
+
+    return updated;
   },
 
   async markAllAsRead(userId: string) {
@@ -118,6 +169,8 @@ export const notificationService = {
       where: { userId, isRead: false },
       data: { isRead: true, readAt: new Date() },
     });
+
+    emitToUser(userId, "notification:unread_count", { unreadCount: 0 });
 
     return { updatedCount: result.count };
   },

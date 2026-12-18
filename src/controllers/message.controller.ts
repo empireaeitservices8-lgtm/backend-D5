@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { messageService } from "../services/message.service";
 import { sendSuccess } from "../utils/apiResponse";
 import { getAuthUser, getParamId } from "../utils/requestHelpers";
+import { streamPrivateFile } from "../utils/storage";
 
 export const listConversations = async (
   req: Request,
@@ -86,8 +87,39 @@ export const sendConversationMessage = async (
   try {
     const user = getAuthUser(req);
     const id = getParamId(req, "id", "Conversation ID");
-    const data = await messageService.sendMessage(user.id, id, req.body);
+    const data = await messageService.sendMessage(
+      user.id,
+      id,
+      req.body,
+      req.file
+    );
     sendSuccess(res, "Message sent", data, 201);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const downloadMessageAttachment = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const user = getAuthUser(req);
+    const conversationId = getParamId(req, "id", "Conversation ID");
+    const messageId = getParamId(req, "messageId", "Message ID");
+    const info = await messageService.getAttachmentStreamInfo(
+      user.id,
+      conversationId,
+      messageId
+    );
+    await streamPrivateFile(res, {
+      storagePath: info.storagePath,
+      fileName: info.fileName,
+      mimeType: info.mimeType,
+      inline: req.query.inline === "true",
+      missingMessage: "Attachment file is no longer available on the server.",
+    });
   } catch (error) {
     next(error);
   }
