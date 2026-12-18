@@ -130,6 +130,11 @@ model User {
   moderatedReviews       ProfessionalReview[]        @relation("ReviewModerator")
   reviewReportsSubmitted ReviewReport[]              @relation("ReviewReportsSubmitted")
   reviewReportsReviewed  ReviewReport[]              @relation("ReviewReportsReviewed")
+  networkGroupsCreated   NetworkGroup[]              @relation("NetworkGroupAdmin")
+  moderatedNetworkPosts  NetworkPost[]               @relation("NetworkPostModerator")
+  moderatedNetworkComments NetworkPostComment[]      @relation("NetworkCommentModerator")
+  networkReportsSubmitted NetworkContentReport[]     @relation("NetworkReportCreator")
+  networkReportsReviewed NetworkContentReport[]      @relation("NetworkReportReviewer")
 
   @@index([role])
   @@index([status])
@@ -196,6 +201,10 @@ model JobSeekerProfile {
   receivedConnections ProfessionalConnection[] @relation("ConnectionRecipient")
   portfolioItems     PortfolioItem[]
   reviews            ProfessionalReview[]
+  groupMemberships   NetworkGroupMember[]
+  networkPosts       NetworkPost[]
+  networkPostLikes   NetworkPostLike[]
+  networkPostComments NetworkPostComment[]
 
   @@index([specialty])
   @@index([state, city])
@@ -1002,6 +1011,165 @@ model ReviewReport {
   @@index([status, createdAt])
   @@index([reviewId])
   @@map("review_reports")
+}
+
+// ==========================================
+// PROFESSIONAL NETWORK FEED & GROUPS (PHASE 7)
+// ==========================================
+
+enum NetworkContentStatus {
+  PUBLISHED
+  HIDDEN
+  REMOVED
+}
+
+enum NetworkReportTargetType {
+  POST
+  COMMENT
+}
+
+enum NetworkReportStatus {
+  OPEN
+  DISMISSED
+  ACTION_TAKEN
+}
+
+model NetworkGroup {
+  id String @id @default(uuid()) @db.Char(36)
+
+  slug             String  @unique @db.VarChar(120)
+  name             String  @db.VarChar(150)
+  specialty        String  @db.VarChar(120)
+  description      String  @db.Text
+  isActive         Boolean @default(true) @map("is_active")
+  createdByAdminId String? @map("created_by_admin_id") @db.Char(36)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  createdBy   User?                @relation("NetworkGroupAdmin", fields: [createdByAdminId], references: [id], onDelete: SetNull)
+  memberships NetworkGroupMember[]
+  posts       NetworkPost[]
+
+  @@index([isActive, specialty])
+  @@index([name])
+  @@map("network_groups")
+}
+
+model NetworkGroupMember {
+  id String @id @default(uuid()) @db.Char(36)
+
+  groupId     String   @map("group_id") @db.Char(36)
+  jobSeekerId String   @map("job_seeker_id") @db.Char(36)
+  joinedAt    DateTime @default(now()) @map("joined_at")
+
+  group     NetworkGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  jobSeeker JobSeekerProfile @relation(fields: [jobSeekerId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, jobSeekerId])
+  @@index([jobSeekerId])
+  @@index([groupId, joinedAt])
+  @@map("network_group_members")
+}
+
+model NetworkPost {
+  id String @id @default(uuid()) @db.Char(36)
+
+  authorProfileId    String               @map("author_profile_id") @db.Char(36)
+  groupId            String?              @map("group_id") @db.Char(36)
+  sharedFromPostId   String?              @map("shared_from_post_id") @db.Char(36)
+  content            String               @db.Text
+  imageUrl           String?              @map("image_url") @db.Text
+  status             NetworkContentStatus @default(PUBLISHED)
+  moderationReason   String?              @map("moderation_reason") @db.Text
+  moderatedByAdminId String?              @map("moderated_by_admin_id") @db.Char(36)
+  moderatedAt        DateTime?            @map("moderated_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  author      JobSeekerProfile     @relation(fields: [authorProfileId], references: [id], onDelete: Cascade)
+  group       NetworkGroup?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  sharedFrom  NetworkPost?         @relation("NetworkPostShares", fields: [sharedFromPostId], references: [id], onDelete: SetNull)
+  shares      NetworkPost[]        @relation("NetworkPostShares")
+  moderatedBy User?                @relation("NetworkPostModerator", fields: [moderatedByAdminId], references: [id], onDelete: SetNull)
+  likes       NetworkPostLike[]
+  comments    NetworkPostComment[]
+  reports     NetworkContentReport[]
+
+  @@index([status, groupId, createdAt])
+  @@index([authorProfileId, status, createdAt])
+  @@index([sharedFromPostId])
+  @@map("network_posts")
+}
+
+model NetworkPostLike {
+  id String @id @default(uuid()) @db.Char(36)
+
+  postId      String   @map("post_id") @db.Char(36)
+  jobSeekerId String   @map("job_seeker_id") @db.Char(36)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  post      NetworkPost      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  jobSeeker JobSeekerProfile @relation(fields: [jobSeekerId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, jobSeekerId])
+  @@index([jobSeekerId])
+  @@map("network_post_likes")
+}
+
+model NetworkPostComment {
+  id String @id @default(uuid()) @db.Char(36)
+
+  postId             String               @map("post_id") @db.Char(36)
+  authorProfileId    String               @map("author_profile_id") @db.Char(36)
+  content            String               @db.Text
+  status             NetworkContentStatus @default(PUBLISHED)
+  moderationReason   String?              @map("moderation_reason") @db.Text
+  moderatedByAdminId String?              @map("moderated_by_admin_id") @db.Char(36)
+  moderatedAt        DateTime?            @map("moderated_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  post        NetworkPost            @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author      JobSeekerProfile       @relation(fields: [authorProfileId], references: [id], onDelete: Cascade)
+  moderatedBy User?                  @relation("NetworkCommentModerator", fields: [moderatedByAdminId], references: [id], onDelete: SetNull)
+  reports     NetworkContentReport[]
+
+  @@index([postId, status, createdAt])
+  @@index([authorProfileId])
+  @@map("network_post_comments")
+}
+
+model NetworkContentReport {
+  id String @id @default(uuid()) @db.Char(36)
+
+  targetType        NetworkReportTargetType @map("target_type")
+  postId            String?                 @map("post_id") @db.Char(36)
+  commentId         String?                 @map("comment_id") @db.Char(36)
+  reporterUserId    String                  @map("reporter_user_id") @db.Char(36)
+  reason            UserReportReason
+  description       String?                 @db.Text
+  status            NetworkReportStatus     @default(OPEN)
+  reviewedByAdminId String?                 @map("reviewed_by_admin_id") @db.Char(36)
+  adminNotes        String?                 @map("admin_notes") @db.Text
+  reviewedAt        DateTime?               @map("reviewed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  post       NetworkPost?        @relation(fields: [postId], references: [id], onDelete: Cascade)
+  comment    NetworkPostComment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  reporter   User                @relation("NetworkReportCreator", fields: [reporterUserId], references: [id], onDelete: Cascade)
+  reviewedBy User?               @relation("NetworkReportReviewer", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@unique([postId, reporterUserId])
+  @@unique([commentId, reporterUserId])
+  @@index([status, createdAt])
+  @@index([postId])
+  @@index([commentId])
+  @@map("network_content_reports")
 }
 
 // ==========================================

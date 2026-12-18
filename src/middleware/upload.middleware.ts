@@ -107,6 +107,11 @@ export const uploadProfileImage = wrapMulter(
   "Profile image must not exceed 5 MB"
 );
 
+export const uploadNetworkPostImage = wrapMulter(
+  upload.single("image"),
+  "Post image must not exceed 5 MB"
+);
+
 export const uploadEmployerLogo = wrapMulter(
   upload.single("logo"),
   "Logo image must not exceed 5 MB"

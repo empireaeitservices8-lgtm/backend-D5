@@ -51,6 +51,13 @@ import {
   listAdminReviews,
   moderateAdminReview,
   resolveAdminReviewReport,
+  listAdminNetworkGroups,
+  createAdminNetworkGroup,
+  updateAdminNetworkGroup,
+  listAdminNetworkReports,
+  moderateAdminNetworkPost,
+  moderateAdminNetworkComment,
+  resolveAdminNetworkReport,
 } from "../controllers/admin.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
@@ -132,6 +139,13 @@ router.patch("/user-reports/:id", reviewAdminUserReport);
 router.get("/reviews", listAdminReviews);
 router.patch("/reviews/:id/moderate", moderateAdminReview);
 router.patch("/review-reports/:id", resolveAdminReviewReport);
+router.get("/network/groups", listAdminNetworkGroups);
+router.post("/network/groups", createAdminNetworkGroup);
+router.patch("/network/groups/:id", updateAdminNetworkGroup);
+router.get("/network/reports", listAdminNetworkReports);
+router.patch("/network/posts/:id/moderate", moderateAdminNetworkPost);
+router.patch("/network/comments/:id/moderate", moderateAdminNetworkComment);
+router.patch("/network/reports/:id", resolveAdminNetworkReport);
 
 export default router;
 

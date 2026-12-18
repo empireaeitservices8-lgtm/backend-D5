@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { adminService } from "../services/admin.service";
 import { reviewService } from "../services/review.service";
+import { networkFeedGroupService } from "../services/networkFeedGroup.service";
 import { credentialService } from "../services/credential.service";
 import { employerVerificationService } from "../services/employerVerification.service";
 import { supportService } from "../services/support.service";
@@ -831,6 +832,126 @@ export const resolveAdminReviewReport = async (
       req.body
     );
     sendSuccess(res, "Review report resolved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listAdminNetworkGroups = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await networkFeedGroupService.listAdminGroups();
+    sendSuccess(res, "Network groups retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createAdminNetworkGroup = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const data = await networkFeedGroupService.createAdminGroup(admin.id, req.body);
+    sendSuccess(res, "Network group created", data, 201);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateAdminNetworkGroup = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Group ID");
+    const data = await networkFeedGroupService.updateAdminGroup(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Network group updated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listAdminNetworkReports = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await networkFeedGroupService.listAdminNetworkReports({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      page: Number(req.query.page) || 1,
+      limit: Number(req.query.limit) || 20,
+    });
+    sendSuccess(res, "Network reports retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const moderateAdminNetworkPost = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Post ID");
+    const data = await networkFeedGroupService.moderatePostByAdmin(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Network post moderated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const moderateAdminNetworkComment = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Comment ID");
+    const data = await networkFeedGroupService.moderateCommentByAdmin(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Network comment moderated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const resolveAdminNetworkReport = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Report ID");
+    const data = await networkFeedGroupService.resolveReportByAdmin(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Network report resolved", data);
   } catch (error) {
     next(error);
   }
