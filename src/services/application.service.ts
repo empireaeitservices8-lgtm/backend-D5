@@ -9,6 +9,7 @@ import {
   jobSeekerApplicationsQuerySchema,
 } from "../validators/application.validator";
 import { createNotification } from "./notification.service";
+import { entitlementService } from "./entitlement.service";
 
 const NON_WITHDRAWABLE_STATUSES: ApplicationStatus[] = [
   "SELECTED",
@@ -80,6 +81,20 @@ export const applicationService = {
           );
         }
 
+        const existingApplication = await tx.jobApplication.findUnique({
+          where: {
+            jobId_jobSeekerId: {
+              jobId: job.id,
+              jobSeekerId: profile.id,
+            },
+          },
+          select: { id: true },
+        });
+
+        if (existingApplication) {
+          throw new AppError("You have already applied for this job", 409);
+        }
+
         let resumeSnapshot: {
           resumeId: string | null;
           resumeNameSnapshot: string | null;
@@ -118,6 +133,8 @@ export const applicationService = {
             resumeFileSizeSnapshot: resume.fileSize,
           };
         }
+
+        await entitlementService.consumeApplicationQuota(tx, userId);
 
         const application = await tx.jobApplication.create({
           data: {

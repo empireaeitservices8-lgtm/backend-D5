@@ -21,6 +21,8 @@ import type {
 } from "../types/job.types";
 
 import { AppError } from "../utils/AppError";
+import { prisma } from "../config/database";
+import { entitlementService } from "./entitlement.service";
 
 // ==========================================
 // HELPER: FORMAT DATE
@@ -695,6 +697,46 @@ const changeJobStatus = async (
     );
 
     validateJobForPublishing(job);
+
+    if (job.isFeatured) {
+      await entitlementService.assertCapability(
+        prisma,
+        userId,
+        "featuredJobAccess",
+        "EMPLOYER"
+      );
+    }
+  }
+
+  if (action === "PUBLISH") {
+    const updatedJob = await prisma.$transaction(async (tx) => {
+      // Reserve + finalize atomically on direct publish until Phase 3 approval queue splits these steps
+      await entitlementService.reserveJobQuota(tx, userId, job.id);
+      await entitlementService.finalizeJobReservation(tx, job.id, {
+        allowExpiredReservationApproval: false,
+      });
+
+      return jobRepository.updateStatus(
+        employer.id,
+        job.id,
+        job.status,
+        transition.to,
+        job.updatedAt,
+        tx
+      );
+    });
+
+    return formatJob(updatedJob);
+  }
+
+  if (action === "REOPEN") {
+    const ent = await entitlementService.getEffectiveEntitlements(userId);
+    if (!ent.hasActivePlan) {
+      throw new AppError(
+        "An active Employer subscription is required to reopen a job.",
+        403
+      );
+    }
   }
 
   const updatedJob =

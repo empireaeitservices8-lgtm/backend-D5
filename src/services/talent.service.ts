@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "../config/database";
 import { Prisma } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
+import { entitlementService } from "./entitlement.service";
 import { createNotification } from "./notification.service";
 
 const talentSearchQuerySchema = z.object({
@@ -133,6 +134,12 @@ function formatInvitation(
 export const talentService = {
   async searchTalent(userId: string, query: unknown) {
     const employer = await getEmployerOrFail(userId);
+    await entitlementService.assertCapability(
+      prisma,
+      userId,
+      "talentSearchAccess",
+      "EMPLOYER"
+    );
     const {
       search,
       specialty,

@@ -801,7 +801,8 @@ export const jobRepository = {
     jobId: string,
     expectedStatus: JobStatus,
     nextStatus: JobStatus,
-    expectedUpdatedAt: Date
+    expectedUpdatedAt: Date,
+    db: Prisma.TransactionClient | typeof prisma = prisma
   ): Promise<JobWithRelations> {
     const now = new Date();
 
@@ -830,7 +831,7 @@ export const jobRepository = {
     }
 
     try {
-      return await prisma.job.update({
+      return await db.job.update({
         where: {
           id: jobId,
           employerId,

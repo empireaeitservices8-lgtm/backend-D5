@@ -58,7 +58,7 @@ const formatAuthUser = (
   return {
     id: user.id,
     fullName: user.fullName,
-    email: user.email,
+    email: user.email ?? "",
     role: user.role,
     isVerified: user.isVerified,
   };
@@ -205,7 +205,7 @@ export const authService = {
       data.email
     );
 
-    if (!user) {
+    if (!user || !user.passwordHash) {
       throw new AppError(
         "Invalid email or password.",
         401
@@ -484,6 +484,13 @@ export const authService = {
       throw new AppError("Account not found or inactive.", 404);
     }
 
+    if (!user.passwordHash) {
+      throw new AppError(
+        "Password login is not configured for this account.",
+        400
+      );
+    }
+
     const isMatch = await comparePassword(
       currentPassword,
       user.passwordHash
@@ -608,6 +615,13 @@ export const authService = {
 
     if (!user || user.status !== "ACTIVE") {
       throw new AppError("Account not found or already inactive.", 404);
+    }
+
+    if (!user.passwordHash) {
+      throw new AppError(
+        "Password login is not configured for this account.",
+        400
+      );
     }
 
     const isMatch = await comparePassword(password, user.passwordHash);

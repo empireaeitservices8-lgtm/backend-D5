@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../config/database";
 import { AppError } from "../utils/AppError";
+import { entitlementService } from "./entitlement.service";
 import { createNotification } from "./notification.service";
 
 const conversationQuerySchema = z.object({
@@ -286,6 +287,7 @@ export const messageService = {
   },
 
   async createOrGetConversation(userId: string, body: unknown) {
+    await entitlementService.assertCapability(prisma, userId, "chatAccess");
     const payload = createConversationSchema.parse(body);
     const targetUserId = await resolveTargetUserId(
       payload.participantId,
@@ -442,6 +444,7 @@ export const messageService = {
   },
 
   async sendMessage(userId: string, conversationId: string, body: unknown) {
+    await entitlementService.assertCapability(prisma, userId, "chatAccess");
     const { content } = sendMessageSchema.parse(body);
 
     const participants = await prisma.conversationParticipant.findMany({

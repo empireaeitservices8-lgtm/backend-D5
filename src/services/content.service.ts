@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { prisma } from "../config/database";
+import { env } from "../config/env";
 import {
   Prisma,
   type EventMode,
@@ -8,6 +9,37 @@ import {
 import { AppError } from "../utils/AppError";
 import { createNotification } from "./notification.service";
 import { jobSeekerJobService } from "./jobSeekerJob.service";
+
+function activeSubscriptionFilter(
+  flag: "portfolioAccessSnapshot" | "featuredProfileAccessSnapshot"
+): Prisma.UserWhereInput {
+  const now = new Date();
+  return {
+    status: "ACTIVE",
+    role: "JOB_SEEKER",
+    subscriptions: {
+      some: {
+        status: "ACTIVE",
+        revokedAt: null,
+        startsAt: { lte: now },
+        endsAt: { gt: now },
+        [flag]: true,
+        ...(env.NODE_ENV === "production"
+          ? {
+              isTestSubscription: false,
+              payments: {
+                some: {
+                  status: "CONFIRMED",
+                  isTestPayment: false,
+                  provider: { not: "TEST_GATEWAY" },
+                },
+              },
+            }
+          : {}),
+      },
+    },
+  };
+}
 
 const publicDirectoryQuerySchema = z.object({
   search: z.string().trim().optional(),
@@ -153,7 +185,7 @@ export const contentService = {
       prisma.jobSeekerProfile.findMany({
         where: {
           visibleToEmployers: true,
-          user: { status: "ACTIVE", role: "JOB_SEEKER" },
+          user: activeSubscriptionFilter("featuredProfileAccessSnapshot"),
         },
         orderBy: [{ verificationStatus: "desc" }, { experienceYears: "desc" }],
         take: 4,
@@ -414,7 +446,7 @@ export const contentService = {
 
     const conditions: Prisma.JobSeekerProfileWhereInput[] = [
       { visibleToEmployers: true },
-      { user: { status: "ACTIVE", role: "JOB_SEEKER" } },
+      { user: activeSubscriptionFilter("portfolioAccessSnapshot") },
     ];
     if (verifiedOnly) conditions.push({ verificationStatus: "VERIFIED" });
     if (specialty) conditions.push({ specialty: { contains: specialty } });
@@ -488,7 +520,7 @@ export const contentService = {
       where: {
         id: profileId,
         visibleToEmployers: true,
-        user: { status: "ACTIVE", role: "JOB_SEEKER" },
+        user: activeSubscriptionFilter("portfolioAccessSnapshot"),
       },
       include: {
         user: { select: { fullName: true, email: true, phone: true } },

@@ -75,7 +75,7 @@ export const supportService = {
       data: {
         userId: user.id,
         contactName: user.fullName,
-        contactEmail: user.email,
+        contactEmail: user.email ?? "",
         category: payload.category,
         subject: payload.subject,
         priority: payload.priority,

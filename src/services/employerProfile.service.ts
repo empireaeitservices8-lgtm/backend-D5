@@ -9,7 +9,7 @@ function formatEmployerProfile(
   > & {
     user: {
       fullName: string;
-      email: string;
+      email: string | null;
       phone: string | null;
       isVerified: boolean;
     };
@@ -33,7 +33,7 @@ function formatEmployerProfile(
     id: profile.id,
     userId: profile.userId,
     fullName: profile.user.fullName,
-    email: profile.user.email,
+    email: profile.user.email ?? "",
     phone: profile.user.phone ?? "",
     organizationName: profile.organizationName,
     organizationType: profile.organizationType,

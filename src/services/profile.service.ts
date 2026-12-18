@@ -5,6 +5,8 @@ import {
 
 import { updateProfileSchema } from "../validators/profile.validator";
 import { AppError } from "../utils/AppError";
+import { prisma } from "../config/database";
+import { entitlementService } from "./entitlement.service";
 
 const formatDate = (
   value: Date | null
@@ -207,6 +209,15 @@ export const profileService = {
   ) {
     const validatedData =
       updateProfileSchema.parse(requestBody);
+
+    if (validatedData.visibleToEmployers === true) {
+      await entitlementService.assertCapability(
+        prisma,
+        userId,
+        "portfolioAccess",
+        "JOB_SEEKER"
+      );
+    }
 
     const profile = await profileRepository.update(
       userId,

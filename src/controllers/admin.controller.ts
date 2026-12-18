@@ -501,6 +501,25 @@ export const listAdminSubscriptions = async (
   }
 };
 
+export const updateAdminSubscriptionStatus = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Subscription ID");
+    const data = await adminService.updateSubscriptionStatus(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Subscription status updated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const listAdminPayments = async (
   _req: Request,
   res: Response,

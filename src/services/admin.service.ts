@@ -113,15 +113,31 @@ const planPayloadSchema = z.object({
   name: z.string().trim().min(2).max(150),
   audience: z.enum(["JOB_SEEKER", "EMPLOYER"]),
   description: z.string().trim().min(5).max(1000),
-  monthlyPrice: z.coerce.number().min(0),
-  yearlyPrice: z.coerce.number().min(0),
+  price: z.coerce.number().min(0).optional(),
+  durationMonths: z.coerce.number().int().min(1).max(36).default(1),
+  monthlyPrice: z.coerce.number().min(0).optional(),
+  yearlyPrice: z.coerce.number().min(0).optional(),
   currency: z.string().trim().length(3).default("INR"),
+  applicationLimit: z.coerce.number().int().min(0).default(0),
+  isUnlimitedApplications: z.boolean().default(false),
   jobPostLimit: z.coerce.number().int().min(0).optional().nullable(),
+  isUnlimitedJobPosts: z.boolean().default(false),
+  talentSearchAccess: z.boolean().default(false),
   talentSearchLimit: z.coerce.number().int().min(0).optional().nullable(),
+  viewApplicantsAccess: z.boolean().default(true),
+  chatAccess: z.boolean().default(false),
+  newsPostAccess: z.boolean().default(false),
+  portfolioAccess: z.boolean().default(false),
+  featuredProfileAccess: z.boolean().default(false),
   featuredJobAccess: z.boolean().default(false),
   features: z.array(z.string().trim().min(1)).default([]),
   isActive: z.boolean().default(true),
   isPopular: z.boolean().default(false),
+});
+
+const subscriptionStatusSchema = z.object({
+  status: z.enum(["CANCELLED", "REVOKED"]),
+  reason: z.string().trim().max(500).optional(),
 });
 
 const contentSectionSchema = z.object({
@@ -942,19 +958,23 @@ export const adminService = {
   // Plans, Subscriptions & Payments
   async listPlans() {
     const plans = await prisma.membershipPlan.findMany({
-      orderBy: [{ audience: "asc" }, { monthlyPrice: "asc" }],
+      orderBy: [{ audience: "asc" }, { durationMonths: "asc" }, { price: "asc" }],
       include: { _count: { select: { subscriptions: true } } },
     });
     return plans.map((p) => ({
       ...p,
+      price: Number(p.price),
       monthlyPrice: Number(p.monthlyPrice),
       yearlyPrice: Number(p.yearlyPrice),
+      jobPostLimit: p.jobPostLimit ?? 0,
       subscriptionsCount: p._count.subscriptions,
     }));
   },
 
   async createPlan(adminUserId: string, body: unknown) {
     const payload = planPayloadSchema.parse(body);
+    const resolvedPrice =
+      payload.price ?? payload.monthlyPrice ?? payload.yearlyPrice ?? 0;
     const code =
       payload.code ||
       `${payload.audience}_${toSlug(payload.name).toUpperCase().replace(/-/g, "_")}`;
@@ -965,11 +985,26 @@ export const adminService = {
         name: payload.name,
         audience: payload.audience as UserRole,
         description: payload.description,
-        monthlyPrice: payload.monthlyPrice,
-        yearlyPrice: payload.yearlyPrice,
+        price: resolvedPrice,
+        durationMonths: payload.durationMonths,
+        monthlyPrice: payload.monthlyPrice ?? resolvedPrice,
+        yearlyPrice: payload.yearlyPrice ?? resolvedPrice,
         currency: payload.currency,
-        jobPostLimit: payload.jobPostLimit ?? null,
+        applicationLimit: payload.isUnlimitedApplications
+          ? 0
+          : payload.applicationLimit,
+        isUnlimitedApplications: payload.isUnlimitedApplications,
+        jobPostLimit: payload.isUnlimitedJobPosts
+          ? 0
+          : (payload.jobPostLimit ?? 0),
+        isUnlimitedJobPosts: payload.isUnlimitedJobPosts,
+        talentSearchAccess: payload.talentSearchAccess,
         talentSearchLimit: payload.talentSearchLimit ?? null,
+        viewApplicantsAccess: payload.viewApplicantsAccess,
+        chatAccess: payload.chatAccess,
+        newsPostAccess: payload.newsPostAccess,
+        portfolioAccess: payload.portfolioAccess,
+        featuredProfileAccess: payload.featuredProfileAccess,
         featuredJobAccess: payload.featuredJobAccess,
         features: payload.features,
         isActive: payload.isActive,
@@ -985,6 +1020,7 @@ export const adminService = {
     });
     return {
       ...created,
+      price: Number(created.price),
       monthlyPrice: Number(created.monthlyPrice),
       yearlyPrice: Number(created.yearlyPrice),
     };
@@ -992,6 +1028,9 @@ export const adminService = {
 
   async updatePlan(adminUserId: string, planId: string, body: unknown) {
     const payload = planPayloadSchema.partial().parse(body);
+    const resolvedPrice =
+      payload.price !== undefined ? payload.price : payload.monthlyPrice;
+
     const updated = await prisma.membershipPlan.update({
       where: { id: planId },
       data: {
@@ -999,17 +1038,55 @@ export const adminService = {
         ...(payload.description !== undefined
           ? { description: payload.description }
           : {}),
-        ...(payload.monthlyPrice !== undefined
-          ? { monthlyPrice: payload.monthlyPrice }
+        ...(resolvedPrice !== undefined
+          ? {
+              price: resolvedPrice,
+              monthlyPrice: payload.monthlyPrice ?? resolvedPrice,
+              yearlyPrice: payload.yearlyPrice ?? resolvedPrice,
+            }
+          : {
+              ...(payload.monthlyPrice !== undefined
+                ? { monthlyPrice: payload.monthlyPrice }
+                : {}),
+              ...(payload.yearlyPrice !== undefined
+                ? { yearlyPrice: payload.yearlyPrice }
+                : {}),
+            }),
+        ...(payload.durationMonths !== undefined
+          ? { durationMonths: payload.durationMonths }
           : {}),
-        ...(payload.yearlyPrice !== undefined
-          ? { yearlyPrice: payload.yearlyPrice }
+        ...(payload.applicationLimit !== undefined
+          ? { applicationLimit: payload.applicationLimit }
+          : {}),
+        ...(payload.isUnlimitedApplications !== undefined
+          ? { isUnlimitedApplications: payload.isUnlimitedApplications }
           : {}),
         ...(payload.jobPostLimit !== undefined
-          ? { jobPostLimit: payload.jobPostLimit }
+          ? { jobPostLimit: payload.jobPostLimit ?? 0 }
+          : {}),
+        ...(payload.isUnlimitedJobPosts !== undefined
+          ? { isUnlimitedJobPosts: payload.isUnlimitedJobPosts }
+          : {}),
+        ...(payload.talentSearchAccess !== undefined
+          ? { talentSearchAccess: payload.talentSearchAccess }
           : {}),
         ...(payload.talentSearchLimit !== undefined
           ? { talentSearchLimit: payload.talentSearchLimit }
+          : {}),
+        ...(payload.viewApplicantsAccess !== undefined
+          ? { viewApplicantsAccess: payload.viewApplicantsAccess }
+          : {}),
+        ...(payload.chatAccess !== undefined
+          ? { chatAccess: payload.chatAccess }
+          : {}),
+        ...(payload.newsPostAccess !== undefined
+          ? { newsPostAccess: payload.newsPostAccess }
+          : {}),
+        ...(payload.portfolioAccess !== undefined
+          ? { portfolioAccess: payload.portfolioAccess }
+          : {}),
+        ...(payload.featuredProfileAccess !== undefined
+          ? { featuredProfileAccess: payload.featuredProfileAccess }
           : {}),
         ...(payload.featuredJobAccess !== undefined
           ? { featuredJobAccess: payload.featuredJobAccess }
@@ -1033,6 +1110,7 @@ export const adminService = {
     });
     return {
       ...updated,
+      price: Number(updated.price),
       monthlyPrice: Number(updated.monthlyPrice),
       yearlyPrice: Number(updated.yearlyPrice),
     };
@@ -1046,7 +1124,51 @@ export const adminService = {
         plan: { select: { id: true, name: true, code: true } },
       },
     });
-    return rows.map((s) => ({ ...s, pricePaid: Number(s.pricePaid) }));
+    return rows.map((s) => ({
+      ...s,
+      pricePaid: Number(s.pricePaid),
+      priceSnapshot: Number(s.priceSnapshot),
+    }));
+  },
+
+  async updateSubscriptionStatus(
+    adminUserId: string,
+    subscriptionId: string,
+    body: unknown
+  ) {
+    const payload = subscriptionStatusSchema.parse(body);
+    const existing = await prisma.subscription.findUnique({
+      where: { id: subscriptionId },
+    });
+    if (!existing) {
+      throw new AppError("Subscription not found", 404);
+    }
+
+    const now = new Date();
+    const updated = await prisma.subscription.update({
+      where: { id: subscriptionId },
+      data:
+        payload.status === "REVOKED"
+          ? { status: "REVOKED", revokedAt: now }
+          : { status: "CANCELLED", cancelledAt: now },
+    });
+
+    await recordAuditLog(prisma, {
+      actorUserId: adminUserId,
+      action:
+        payload.status === "REVOKED"
+          ? "SUBSCRIPTION_REVOKED"
+          : "SUBSCRIPTION_CANCELLED",
+      entityType: "Subscription",
+      entityId: updated.id,
+      metadata: { reason: payload.reason ?? null },
+    });
+
+    return {
+      ...updated,
+      pricePaid: Number(updated.pricePaid),
+      priceSnapshot: Number(updated.priceSnapshot),
+    };
   },
 
   async listPayments() {

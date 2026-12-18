@@ -69,17 +69,20 @@ enum SalaryPeriod {
 // ==========================================
 
 model User {
-  id           String  @id @default(uuid()) @db.Char(36)
-  fullName     String  @map("full_name") @db.VarChar(150)
-  email        String  @unique @db.VarChar(255)
-  phone        String? @db.VarChar(20)
-  passwordHash String  @map("password_hash") @db.VarChar(255)
+  id            String  @id @default(uuid()) @db.Char(36)
+  fullName      String  @map("full_name") @db.VarChar(150)
+  email         String? @unique @db.VarChar(255)
+  phone         String? @db.VarChar(20)
+  verifiedPhone String? @unique @map("verified_phone") @db.VarChar(20)
+  passwordHash  String? @map("password_hash") @db.VarChar(255)
 
   role   UserRole
   status UserStatus @default(ACTIVE)
 
-  isVerified    Boolean @default(false) @map("is_verified")
-  emailVerified Boolean @default(false) @map("email_verified")
+  isVerified      Boolean   @default(false) @map("is_verified")
+  emailVerified   Boolean   @default(false) @map("email_verified")
+  phoneVerified   Boolean   @default(false) @map("phone_verified")
+  phoneVerifiedAt DateTime? @map("phone_verified_at")
 
   termsAcceptedAt DateTime? @map("terms_accepted_at")
   lastLoginAt     DateTime? @map("last_login_at")
@@ -111,9 +114,11 @@ model User {
   reviewedEmployers   EmployerVerificationDocument[] @relation("EmployerDocReviewer")
   jobModerationLogs   JobModerationLog[]
   auditLogs           AuditLog[]
+  otpChallenges       OtpChallenge[]
 
   @@index([role])
   @@index([status])
+  @@index([phone])
   @@map("users")
 }
 
@@ -506,6 +511,7 @@ model Job {
   savedBy          SavedJob[]
   invitations      JobInvitation[]
   moderationLogs   JobModerationLog[]
+  quotaReservations JobQuotaReservation[]
 
   @@index([employerId, status])
   @@index([status, publishedAt])
@@ -1248,22 +1254,39 @@ model NewsArticle {
 // MEMBERSHIP, SUBSCRIPTIONS & PAYMENTS
 // ==========================================
 
+enum JobQuotaReservationStatus {
+  RESERVED
+  FINALIZED
+  RELEASED
+}
+
 model MembershipPlan {
   id String @id @default(uuid()) @db.Char(36)
 
-  code              String   @unique @db.VarChar(80)
-  name              String   @db.VarChar(150)
-  audience          UserRole
-  description       String   @db.Text
-  monthlyPrice      Decimal  @map("monthly_price") @db.Decimal(10, 2)
-  yearlyPrice       Decimal  @map("yearly_price") @db.Decimal(10, 2)
-  currency          String   @default("INR") @db.VarChar(3)
-  jobPostLimit      Int?     @map("job_post_limit")
-  talentSearchLimit Int?     @map("talent_search_limit")
-  featuredJobAccess Boolean  @default(false) @map("featured_job_access")
-  features          Json
-  isActive          Boolean  @default(true) @map("is_active")
-  isPopular         Boolean  @default(false) @map("is_popular")
+  code                    String   @unique @db.VarChar(80)
+  name                    String   @db.VarChar(150)
+  audience                UserRole
+  description             String   @db.Text
+  price                   Decimal  @default(0.00) @db.Decimal(10, 2)
+  durationMonths          Int      @default(1) @map("duration_months")
+  monthlyPrice            Decimal  @map("monthly_price") @db.Decimal(10, 2)
+  yearlyPrice             Decimal  @map("yearly_price") @db.Decimal(10, 2)
+  currency                String   @default("INR") @db.VarChar(3)
+  applicationLimit        Int      @default(0) @map("application_limit")
+  isUnlimitedApplications Boolean  @default(false) @map("is_unlimited_applications")
+  jobPostLimit            Int?     @default(0) @map("job_post_limit")
+  isUnlimitedJobPosts     Boolean  @default(false) @map("is_unlimited_job_posts")
+  talentSearchAccess      Boolean  @default(false) @map("talent_search_access")
+  talentSearchLimit       Int?     @map("talent_search_limit")
+  viewApplicantsAccess    Boolean  @default(true) @map("view_applicants_access")
+  chatAccess              Boolean  @default(false) @map("chat_access")
+  newsPostAccess          Boolean  @default(false) @map("news_post_access")
+  portfolioAccess         Boolean  @default(false) @map("portfolio_access")
+  featuredProfileAccess   Boolean  @default(false) @map("featured_profile_access")
+  featuredJobAccess       Boolean  @default(false) @map("featured_job_access")
+  features                Json
+  isActive                Boolean  @default(true) @map("is_active")
+  isPopular               Boolean  @default(false) @map("is_popular")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -1277,24 +1300,52 @@ model MembershipPlan {
 model Subscription {
   id String @id @default(uuid()) @db.Char(36)
 
-  userId       String    @map("user_id") @db.Char(36)
-  planId       String    @map("plan_id") @db.Char(36)
-  billingCycle String    @map("billing_cycle") @db.VarChar(20)
-  pricePaid    Decimal   @map("price_paid") @db.Decimal(10, 2)
-  currency     String    @default("INR") @db.VarChar(3)
-  status       String    @default("ACTIVE") @db.VarChar(30)
-  startsAt     DateTime  @default(now()) @map("starts_at")
-  endsAt       DateTime  @map("ends_at")
-  cancelledAt  DateTime? @map("cancelled_at")
+  userId                  String    @map("user_id") @db.Char(36)
+  planId                  String    @map("plan_id") @db.Char(36)
+  billingCycle            String    @map("billing_cycle") @db.VarChar(30)
+  pricePaid               Decimal   @map("price_paid") @db.Decimal(10, 2)
+  currency                String    @default("INR") @db.VarChar(3)
+  status                  String    @default("ACTIVE") @db.VarChar(30)
+  startsAt                DateTime  @default(now()) @map("starts_at")
+  endsAt                  DateTime  @map("ends_at")
+  cancelledAt             DateTime? @map("cancelled_at")
+  revokedAt               DateTime? @map("revoked_at")
+  isTestSubscription      Boolean   @default(false) @map("is_test_subscription")
+  renewalOfSubscriptionId String?   @map("renewal_of_subscription_id") @db.Char(36)
+
+  // Immutable benefit snapshot captured at purchase/activation
+  planCodeSnapshot                String  @default("") @map("plan_code_snapshot") @db.VarChar(80)
+  planNameSnapshot                String  @default("") @map("plan_name_snapshot") @db.VarChar(150)
+  durationMonthsSnapshot          Int     @default(1) @map("duration_months_snapshot")
+  priceSnapshot                   Decimal @default(0.00) @map("price_snapshot") @db.Decimal(10, 2)
+  applicationLimitSnapshot        Int     @default(0) @map("application_limit_snapshot")
+  isUnlimitedApplicationsSnapshot Boolean @default(false) @map("is_unlimited_applications_snapshot")
+  jobPostLimitSnapshot            Int     @default(0) @map("job_post_limit_snapshot")
+  isUnlimitedJobPostsSnapshot     Boolean @default(false) @map("is_unlimited_job_posts_snapshot")
+  talentSearchAccessSnapshot      Boolean @default(false) @map("talent_search_access_snapshot")
+  talentSearchLimitSnapshot       Int?    @map("talent_search_limit_snapshot")
+  viewApplicantsAccessSnapshot    Boolean @default(true) @map("view_applicants_access_snapshot")
+  chatAccessSnapshot              Boolean @default(false) @map("chat_access_snapshot")
+  newsPostAccessSnapshot          Boolean @default(false) @map("news_post_access_snapshot")
+  portfolioAccessSnapshot         Boolean @default(false) @map("portfolio_access_snapshot")
+  featuredProfileAccessSnapshot   Boolean @default(false) @map("featured_profile_access_snapshot")
+  featuredJobAccessSnapshot       Boolean @default(false) @map("featured_job_access_snapshot")
+
+  // Atomic usage counters
+  applicationsUsed Int @default(0) @map("applications_used")
+  jobPostsUsed     Int @default(0) @map("job_posts_used")
+  jobPostsReserved Int @default(0) @map("job_posts_reserved")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  plan     MembershipPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
-  payments Payment[]
+  user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan              MembershipPlan        @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payments          Payment[]
+  quotaReservations JobQuotaReservation[]
 
   @@index([userId, status])
+  @@index([userId, status, endsAt])
   @@map("subscriptions")
 }
 
@@ -1306,6 +1357,7 @@ model Payment {
   provider       String    @default("TEST_GATEWAY") @db.VarChar(50)
   transactionRef String    @unique @map("transaction_ref") @db.VarChar(150)
   invoiceNumber  String    @unique @map("invoice_number") @db.VarChar(100)
+  idempotencyKey String?   @unique @map("idempotency_key") @db.VarChar(128)
   amount         Decimal   @db.Decimal(10, 2)
   currency       String    @default("INR") @db.VarChar(3)
   status         String    @default("PENDING") @db.VarChar(30)
@@ -1322,6 +1374,29 @@ model Payment {
   @@index([userId, status])
   @@index([createdAt])
   @@map("payments")
+}
+
+model JobQuotaReservation {
+  id             String                    @id @default(uuid()) @db.Char(36)
+  jobId          String                    @map("job_id") @db.Char(36)
+  subscriptionId String                    @map("subscription_id") @db.Char(36)
+  attemptNumber  Int                       @default(1) @map("attempt_number")
+  status         JobQuotaReservationStatus @default(RESERVED)
+  activeLockKey  String?                   @unique @map("active_lock_key") @db.Char(36)
+  reservedAt     DateTime                  @default(now()) @map("reserved_at")
+  finalizedAt    DateTime?                 @map("finalized_at")
+  releasedAt     DateTime?                 @map("released_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  job          Job          @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@unique([jobId, attemptNumber])
+  @@index([jobId, status])
+  @@index([subscriptionId, status])
+  @@map("job_quota_reservations")
 }
 
 // ==========================================
@@ -1450,4 +1525,52 @@ model PlatformSetting {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("platform_settings")
+}
+
+// ==========================================
+// PASSIVE OTP SCHEMA RECONCILIATION (OTP DISABLED)
+// ==========================================
+
+enum OtpPurpose {
+  AUTH
+  LINK_PHONE
+}
+
+model OtpChallenge {
+  id String @id @default(uuid()) @db.Char(36)
+
+  phone   String     @db.VarChar(20)
+  role    UserRole
+  purpose OtpPurpose @default(AUTH)
+
+  userId String? @map("user_id") @db.Char(36)
+
+  otpHash     String  @map("otp_hash") @db.Char(64)
+  provider    String  @db.VarChar(30)
+  providerRef String? @map("provider_ref") @db.VarChar(150)
+
+  expiresAt         DateTime @map("expires_at")
+  resendAvailableAt DateTime @map("resend_available_at")
+
+  attempts    Int @default(0)
+  maxAttempts Int @default(5) @map("max_attempts")
+  resendCount Int @default(0) @map("resend_count")
+
+  verifiedAt                 DateTime? @map("verified_at")
+  registrationTokenHash      String?   @unique @map("registration_token_hash") @db.Char(64)
+  registrationTokenExpiresAt DateTime? @map("registration_token_expires_at")
+  consumedAt                 DateTime? @map("consumed_at")
+  supersededAt               DateTime? @map("superseded_at")
+
+  ipAddress String? @map("ip_address") @db.VarChar(64)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([phone, purpose, createdAt])
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("otp_challenges")
 }
