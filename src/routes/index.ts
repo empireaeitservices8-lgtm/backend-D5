@@ -3,6 +3,11 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import healthRoutes from "./health.routes";
 import authRoutes from "./auth.routes";
 import publicRoutes from "./public.routes";
+import memberNewsRoutes from "./memberNews.routes";
+import {
+  organizerEventsRouter,
+  organizerCoursesRouter,
+} from "./organizerEvent.routes";
 import notificationRoutes from "./notification.routes";
 import billingRoutes from "./billing.routes";
 import supportRoutes from "./support.routes";
@@ -54,6 +59,7 @@ router.use("/public", publicRoutes);
 
 // AUTHENTICATION, NOTIFICATIONS, BILLING & SUPPORT
 router.use("/auth", noStorePrivateResponses, authRoutes);
+router.use("/news", noStorePrivateResponses, memberNewsRoutes);
 router.use("/notifications", noStorePrivateResponses, notificationRoutes);
 router.use("/billing", noStorePrivateResponses, billingRoutes);
 router.use("/support", noStorePrivateResponses, supportRoutes);
@@ -80,6 +86,8 @@ router.use("/employer/jobs", noStorePrivateResponses, jobRoutes);
 router.use("/employer/applications", noStorePrivateResponses, employerApplicationRoutes);
 router.use("/employer/interviews", noStorePrivateResponses, interviewRoutes);
 router.use("/employer/verification", noStorePrivateResponses, employerVerificationRoutes);
+router.use("/employer/events", noStorePrivateResponses, organizerEventsRouter);
+router.use("/employer/courses", noStorePrivateResponses, organizerCoursesRouter);
 router.use("/employer/conversations", noStorePrivateResponses, messageRoutes);
 router.use("/employer", noStorePrivateResponses, employerTalentRoutes);
 

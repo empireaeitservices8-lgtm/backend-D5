@@ -66,11 +66,33 @@ const eventPayloadSchema = z.object({
   title: z.string().trim().min(3).max(255),
   description: z.string().trim().min(10).max(5000),
   organizer: z.string().trim().min(2).max(200),
-  category: z.enum(["CONFERENCE", "WORKSHOP", "WEBINAR", "COURSE"]),
+  category: z.enum([
+    "CONFERENCE",
+    "WORKSHOP",
+    "WEBINAR",
+    "COURSE",
+    "JOB_FAIR",
+    "HEALTH_FAIR",
+    "SHORT_COURSE",
+  ]),
   mode: z.enum(["ONLINE", "OFFLINE", "HYBRID"]),
-  status: z.enum(["DRAFT", "PUBLISHED", "CANCELLED"]).default("DRAFT"),
+  status: z
+    .enum([
+      "DRAFT",
+      "PUBLISHED",
+      "CANCELLED",
+      "PENDING_APPROVAL",
+      "REJECTED",
+      "ARCHIVED",
+    ])
+    .default("DRAFT"),
   startDate: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "Invalid start date"),
   endDate: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim() : null)),
+  registrationDeadline: z
     .string()
     .optional()
     .nullable()
@@ -96,7 +118,16 @@ const coursePayloadSchema = z.object({
   price: z.coerce.number().min(0).default(0),
   currency: z.string().trim().length(3).default("INR"),
   bannerImage: z.string().trim().optional().nullable(),
-  status: z.enum(["DRAFT", "PUBLISHED", "CANCELLED"]).default("DRAFT"),
+  status: z
+    .enum([
+      "DRAFT",
+      "PUBLISHED",
+      "CANCELLED",
+      "PENDING_APPROVAL",
+      "REJECTED",
+      "ARCHIVED",
+    ])
+    .default("DRAFT"),
   certificateProvided: z.boolean().default(true),
   isFeatured: z.boolean().default(false),
 });
@@ -114,10 +145,26 @@ const newsPayloadSchema = z.object({
   content: z.string().trim().min(20),
   category: z.string().trim().min(2).max(100),
   author: z.string().trim().min(2).max(150).default("D5 Connect Editorial"),
+  authorDesignation: z.string().trim().max(150).optional().nullable(),
   coverImage: z.string().trim().optional().nullable(),
   readingTime: z.coerce.number().int().min(1).max(60).default(4),
-  status: z.enum(["DRAFT", "PUBLISHED", "CANCELLED"]).default("DRAFT"),
+  status: z
+    .enum([
+      "DRAFT",
+      "PUBLISHED",
+      "CANCELLED",
+      "PENDING_APPROVAL",
+      "REJECTED",
+      "ARCHIVED",
+    ])
+    .default("DRAFT"),
   isFeatured: z.boolean().default(false),
+  isPinned: z.boolean().default(false),
+  scheduledAt: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim() : null)),
   seoTitle: z.string().trim().max(255).optional().nullable(),
   seoDescription: z.string().trim().max(500).optional().nullable(),
 });
@@ -985,13 +1032,23 @@ export const adminService = {
   // Events CRUD
   async listEvents() {
     const rows = await prisma.event.findMany({
-      orderBy: { startDate: "desc" },
-      include: { _count: { select: { registrations: true } } },
+      orderBy: [{ status: "asc" }, { startDate: "desc" }],
+      include: {
+        organizerUser: {
+          select: { id: true, fullName: true, email: true },
+        },
+        _count: {
+          select: {
+            registrations: { where: { status: { not: "CANCELLED" } } },
+          },
+        },
+      },
     });
     return rows.map((e) => ({
       ...e,
       price: Number(e.price),
       registrationsCount: e._count.registrations,
+      registrationDeadline: e.registrationDeadline?.toISOString() ?? null,
     }));
   },
 
@@ -1011,6 +1068,15 @@ export const adminService = {
         400
       );
     }
+    const deadlineAt = payload.registrationDeadline
+      ? new Date(payload.registrationDeadline)
+      : null;
+    if (deadlineAt && (Number.isNaN(deadlineAt.getTime()) || deadlineAt.getTime() > startAt.getTime())) {
+      throw new AppError(
+        "Registration deadline must be on or before event start time.",
+        400
+      );
+    }
     const created = await prisma.event.create({
       data: {
         title: payload.title,
@@ -1021,6 +1087,7 @@ export const adminService = {
         status: payload.status as PublishStatus,
         startDate: startAt,
         endDate: endAt,
+        registrationDeadline: deadlineAt,
         location: payload.location,
         meetingLink: payload.meetingLink || null,
         duration: payload.duration,
@@ -1072,62 +1139,414 @@ export const adminService = {
         400
       );
     }
+    const scheduleOrVenueChanged =
+      existing.status === "PUBLISHED" &&
+      ((payload.startDate !== undefined &&
+        new Date(payload.startDate).getTime() !== existing.startDate.getTime()) ||
+        (payload.location !== undefined && payload.location !== existing.location) ||
+        (payload.meetingLink !== undefined &&
+          (payload.meetingLink || null) !== existing.meetingLink));
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const ev = await tx.event.update({
+        where: { id: eventId },
+        data: {
+          ...(payload.title !== undefined ? { title: payload.title } : {}),
+          ...(payload.description !== undefined
+            ? { description: payload.description }
+            : {}),
+          ...(payload.organizer !== undefined
+            ? { organizer: payload.organizer }
+            : {}),
+          ...(payload.category !== undefined
+            ? { category: payload.category as EventType }
+            : {}),
+          ...(payload.mode !== undefined
+            ? { mode: payload.mode as EventMode }
+            : {}),
+          ...(payload.status !== undefined
+            ? { status: payload.status as PublishStatus }
+            : {}),
+          ...(payload.startDate !== undefined
+            ? { startDate: new Date(payload.startDate) }
+            : {}),
+          ...(payload.endDate !== undefined
+            ? { endDate: payload.endDate ? new Date(payload.endDate) : null }
+            : {}),
+          ...(payload.registrationDeadline !== undefined
+            ? {
+                registrationDeadline: payload.registrationDeadline
+                  ? new Date(payload.registrationDeadline)
+                  : null,
+              }
+            : {}),
+          ...(payload.location !== undefined
+            ? { location: payload.location }
+            : {}),
+          ...(payload.meetingLink !== undefined
+            ? { meetingLink: payload.meetingLink || null }
+            : {}),
+          ...(payload.duration !== undefined
+            ? { duration: payload.duration }
+            : {}),
+          ...(payload.price !== undefined ? { price: payload.price } : {}),
+          ...(payload.capacity !== undefined
+            ? { capacity: payload.capacity ?? null }
+            : {}),
+          ...(payload.certificateProvided !== undefined
+            ? { certificateProvided: payload.certificateProvided }
+            : {}),
+          ...(payload.bannerImage !== undefined
+            ? { bannerImage: payload.bannerImage || null }
+            : {}),
+          ...(payload.isFeatured !== undefined
+            ? { isFeatured: payload.isFeatured }
+            : {}),
+        },
+      });
+
+      if (scheduleOrVenueChanged) {
+        const activeRegs = await tx.eventRegistration.findMany({
+          where: { eventId, status: "REGISTERED" },
+          select: { userId: true },
+        });
+        for (const r of activeRegs) {
+          await createNotification(tx, {
+            userId: r.userId,
+            type: "EVENT_REGISTRATION",
+            title: "Important Event Update",
+            message: `Schedule or venue details were updated for "${ev.title}".`,
+            link: "/job-seeker/events",
+            entityType: "Event",
+            entityId: ev.id,
+          });
+        }
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "EVENT_UPDATED",
+        entityType: "Event",
+        entityId: ev.id,
+      });
+
+      return ev;
+    });
+
+    return { ...updated, price: Number(updated.price) };
+  },
+
+  async approveEvent(
+    adminUserId: string,
+    eventId: string,
+    body?: { isFeatured?: boolean }
+  ) {
+    const existing = await prisma.event.findUnique({ where: { id: eventId } });
+    if (!existing) throw new AppError("Event not found", 404);
+    if (existing.startDate.getTime() <= Date.now()) {
+      throw new AppError("Cannot approve an event with a past start date.", 400);
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.event.update({
+        where: { id: eventId },
+        data: {
+          status: "PUBLISHED",
+          reviewedAt: new Date(),
+          reviewedByAdminId: adminUserId,
+          rejectionReason: null,
+          ...(body?.isFeatured !== undefined ? { isFeatured: body.isFeatured } : {}),
+        },
+      });
+
+      if (existing.organizerUserId) {
+        await createNotification(tx, {
+          userId: existing.organizerUserId,
+          type: "EVENT_REGISTRATION",
+          title: "Event Approved & Published",
+          message: `Your event "${updated.title}" has been approved and published.`,
+          link: "/employer/events",
+          entityType: "Event",
+          entityId: updated.id,
+        });
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "EVENT_APPROVED",
+        entityType: "Event",
+        entityId: updated.id,
+      });
+
+      return { ...updated, price: Number(updated.price) };
+    });
+  },
+
+  async rejectEvent(adminUserId: string, eventId: string, reason: string) {
+    const cleanReason = reason?.trim();
+    if (!cleanReason || cleanReason.length < 5) {
+      throw new AppError("Rejection reason (at least 5 characters) is required.", 400);
+    }
+    const existing = await prisma.event.findUnique({ where: { id: eventId } });
+    if (!existing) throw new AppError("Event not found", 404);
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.event.update({
+        where: { id: eventId },
+        data: {
+          status: "REJECTED",
+          reviewedAt: new Date(),
+          reviewedByAdminId: adminUserId,
+          rejectionReason: cleanReason,
+        },
+      });
+
+      if (existing.organizerUserId) {
+        await createNotification(tx, {
+          userId: existing.organizerUserId,
+          type: "EVENT_REGISTRATION",
+          title: "Event Submission Rejected",
+          message: `"${updated.title}" requires revisions: ${cleanReason}`,
+          link: "/employer/events",
+          entityType: "Event",
+          entityId: updated.id,
+        });
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "EVENT_REJECTED",
+        entityType: "Event",
+        entityId: updated.id,
+        metadata: { reason: cleanReason },
+      });
+
+      return { ...updated, price: Number(updated.price) };
+    });
+  },
+
+  async cancelEventByAdmin(
+    adminUserId: string,
+    eventId: string,
+    reason?: string
+  ) {
+    const existing = await prisma.event.findUnique({
+      where: { id: eventId },
+      include: {
+        registrations: {
+          where: { status: "REGISTERED" },
+          select: { userId: true },
+        },
+      },
+    });
+    if (!existing) throw new AppError("Event not found", 404);
+    const cancelReason = reason?.trim() || "Cancelled by platform administration";
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.event.update({
+        where: { id: eventId },
+        data: {
+          status: "CANCELLED",
+          cancellationReason: cancelReason,
+          cancelledAt: new Date(),
+        },
+      });
+
+      for (const reg of existing.registrations) {
+        const logged = await tx.eventReminderLog.findUnique({
+          where: {
+            eventId_userId_reminderType: {
+              eventId: existing.id,
+              userId: reg.userId,
+              reminderType: "EVENT_CANCELLED",
+            },
+          },
+        });
+        if (!logged) {
+          await tx.eventReminderLog.create({
+            data: {
+              eventId: existing.id,
+              userId: reg.userId,
+              reminderType: "EVENT_CANCELLED",
+            },
+          });
+          await createNotification(tx, {
+            userId: reg.userId,
+            type: "EVENT_REGISTRATION",
+            title: "Event Cancelled",
+            message: `"${existing.title}" has been cancelled. Reason: ${cancelReason}`,
+            link: "/job-seeker/events",
+            entityType: "Event",
+            entityId: existing.id,
+          });
+        }
+      }
+
+      if (existing.organizerUserId) {
+        await createNotification(tx, {
+          userId: existing.organizerUserId,
+          type: "EVENT_REGISTRATION",
+          title: "Event Cancelled",
+          message: `"${existing.title}" was cancelled by Admin. Reason: ${cancelReason}`,
+          link: "/employer/events",
+          entityType: "Event",
+          entityId: existing.id,
+        });
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "EVENT_CANCELLED",
+        entityType: "Event",
+        entityId: updated.id,
+        metadata: { reason: cancelReason },
+      });
+
+      return { ...updated, price: Number(updated.price) };
+    });
+  },
+
+  async archiveEvent(adminUserId: string, eventId: string) {
+    const existing = await prisma.event.findUnique({ where: { id: eventId } });
+    if (!existing) throw new AppError("Event not found", 404);
+
     const updated = await prisma.event.update({
       where: { id: eventId },
       data: {
-        ...(payload.title !== undefined ? { title: payload.title } : {}),
-        ...(payload.description !== undefined
-          ? { description: payload.description }
-          : {}),
-        ...(payload.organizer !== undefined
-          ? { organizer: payload.organizer }
-          : {}),
-        ...(payload.category !== undefined
-          ? { category: payload.category as EventType }
-          : {}),
-        ...(payload.mode !== undefined
-          ? { mode: payload.mode as EventMode }
-          : {}),
-        ...(payload.status !== undefined
-          ? { status: payload.status as PublishStatus }
-          : {}),
-        ...(payload.startDate !== undefined
-          ? { startDate: new Date(payload.startDate) }
-          : {}),
-        ...(payload.endDate !== undefined
-          ? { endDate: payload.endDate ? new Date(payload.endDate) : null }
-          : {}),
-        ...(payload.location !== undefined
-          ? { location: payload.location }
-          : {}),
-        ...(payload.meetingLink !== undefined
-          ? { meetingLink: payload.meetingLink || null }
-          : {}),
-        ...(payload.duration !== undefined
-          ? { duration: payload.duration }
-          : {}),
-        ...(payload.price !== undefined ? { price: payload.price } : {}),
-        ...(payload.capacity !== undefined
-          ? { capacity: payload.capacity ?? null }
-          : {}),
-        ...(payload.certificateProvided !== undefined
-          ? { certificateProvided: payload.certificateProvided }
-          : {}),
-        ...(payload.bannerImage !== undefined
-          ? { bannerImage: payload.bannerImage || null }
-          : {}),
-        ...(payload.isFeatured !== undefined
-          ? { isFeatured: payload.isFeatured }
-          : {}),
+        status: "ARCHIVED",
+        archivedAt: new Date(),
       },
     });
     await recordAuditLog(prisma, {
       actorUserId: adminUserId,
-      action: "EVENT_UPDATED",
+      action: "EVENT_ARCHIVED",
       entityType: "Event",
       entityId: updated.id,
     });
     return { ...updated, price: Number(updated.price) };
+  },
+
+  async markEventRegistrationAttended(
+    adminUserId: string,
+    eventId: string,
+    registrationId: string
+  ) {
+    const reg = await prisma.eventRegistration.findFirst({
+      where: { id: registrationId, eventId },
+      include: { event: true },
+    });
+    if (!reg) throw new AppError("Event registration not found", 404);
+    if (reg.status === "CANCELLED") {
+      throw new AppError("Cancelled registration cannot be marked attended.", 400);
+    }
+
+    const now = new Date();
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.eventRegistration.update({
+        where: { id: reg.id },
+        data: {
+          status: "ATTENDED",
+          ...(reg.event.certificateProvided && !reg.certificateCode
+            ? {
+                certificateCode: `EVT-${randomUUID().slice(0, 8).toUpperCase()}`,
+                certificateIssuedAt: now,
+              }
+            : {}),
+        },
+      });
+
+      await createNotification(tx, {
+        userId: reg.userId,
+        type: "EVENT_REGISTRATION",
+        title: reg.event.certificateProvided
+          ? "Attendance Confirmed & Certificate Issued"
+          : "Event Attendance Confirmed",
+        message: reg.event.certificateProvided
+          ? `Your attendance for "${reg.event.title}" was confirmed and your certificate is ready.`
+          : `Your attendance for "${reg.event.title}" has been verified.`,
+        link: "/job-seeker/events",
+        entityType: "EventRegistration",
+        entityId: reg.id,
+      });
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "EVENT_ATTENDANCE_VERIFIED",
+        entityType: "EventRegistration",
+        entityId: reg.id,
+      });
+      return next;
+    });
+
+    return updated;
+  },
+
+  async sendUpcomingEventReminders(adminUserId?: string) {
+    const now = new Date();
+    const next24h = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+
+    const upcomingEvents = await prisma.event.findMany({
+      where: {
+        status: "PUBLISHED",
+        startDate: { gt: now, lte: next24h },
+      },
+      include: {
+        registrations: {
+          where: { status: "REGISTERED" },
+          select: { userId: true },
+        },
+      },
+    });
+
+    let remindersSent = 0;
+
+    for (const ev of upcomingEvents) {
+      for (const reg of ev.registrations) {
+        const sent = await prisma.$transaction(async (tx) => {
+          try {
+            await tx.eventReminderLog.create({
+              data: {
+                eventId: ev.id,
+                userId: reg.userId,
+                reminderType: "UPCOMING_24H",
+              },
+            });
+          } catch (err) {
+            if (
+              err instanceof Prisma.PrismaClientKnownRequestError &&
+              err.code === "P2002"
+            ) {
+              return false;
+            }
+            throw err;
+          }
+
+          await createNotification(tx, {
+            userId: reg.userId,
+            type: "EVENT_REGISTRATION",
+            title: "Upcoming Event Reminder",
+            message: `Reminder: "${ev.title}" starts within 24 hours (${ev.startDate.toLocaleString("en-IN")}).`,
+            link: "/job-seeker/events",
+            entityType: "Event",
+            entityId: ev.id,
+          });
+          return true;
+        });
+
+        if (sent) remindersSent++;
+      }
+    }
+
+    if (adminUserId) {
+      await recordAuditLog(prisma, {
+        actorUserId: adminUserId,
+        action: "EVENT_REMINDERS_DISPATCHED",
+        entityType: "Event",
+        metadata: { eventsScanned: upcomingEvents.length, remindersSent },
+      });
+    }
+
+    return { eventsScanned: upcomingEvents.length, remindersSent };
   },
 
   async listEventRegistrations(eventId: string) {
@@ -1237,39 +1656,138 @@ export const adminService = {
     if (!enrollment) throw new AppError("Enrollment not found", 404);
 
     const now = new Date();
-    const updated = await prisma.courseEnrollment.update({
-      where: { id: enrollment.id },
-      data: {
-        status: "COMPLETED",
-        progressPercent: 100,
-        completedAt: now,
-        ...(enrollment.course.certificateProvided && !enrollment.certificateCode
-          ? {
-            certificateCode: `CERT-${randomUUID().slice(0, 8).toUpperCase()}`,
-            certificateIssuedAt: now,
-          }
-          : {}),
-      },
-    });
-    await recordAuditLog(prisma, {
-      actorUserId: adminUserId,
-      action: "COURSE_ENROLLMENT_COMPLETED",
-      entityType: "CourseEnrollment",
-      entityId: updated.id,
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.courseEnrollment.update({
+        where: { id: enrollment.id },
+        data: {
+          status: "COMPLETED",
+          progressPercent: 100,
+          completedAt: now,
+          ...(enrollment.course.certificateProvided && !enrollment.certificateCode
+            ? {
+                certificateCode: `CERT-${randomUUID().slice(0, 8).toUpperCase()}`,
+                certificateIssuedAt: now,
+              }
+            : {}),
+        },
+      });
+      await createNotification(tx, {
+        userId: enrollment.userId,
+        type: "COURSE_ENROLLMENT",
+        title: enrollment.course.certificateProvided
+          ? "Course Completed & Certificate Ready"
+          : "Course Completed",
+        message: `You completed "${enrollment.course.title}".`,
+        link: "/job-seeker/events",
+        entityType: "CourseEnrollment",
+        entityId: next.id,
+      });
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "COURSE_ENROLLMENT_COMPLETED",
+        entityType: "CourseEnrollment",
+        entityId: next.id,
+      });
+      return next;
     });
     return updated;
   },
 
-  // News CRUD
+  async approveCourse(
+    adminUserId: string,
+    courseId: string,
+    body?: { isFeatured?: boolean }
+  ) {
+    const existing = await prisma.course.findUnique({ where: { id: courseId } });
+    if (!existing) throw new AppError("Course not found", 404);
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.course.update({
+        where: { id: courseId },
+        data: {
+          status: "PUBLISHED",
+          reviewedAt: new Date(),
+          reviewedByAdminId: adminUserId,
+          rejectionReason: null,
+          ...(body?.isFeatured !== undefined ? { isFeatured: body.isFeatured } : {}),
+        },
+      });
+      if (existing.organizerUserId) {
+        await createNotification(tx, {
+          userId: existing.organizerUserId,
+          type: "COURSE_ENROLLMENT",
+          title: "Course Approved & Published",
+          message: `Your course "${updated.title}" has been approved and published.`,
+          link: "/employer/events",
+          entityType: "Course",
+          entityId: updated.id,
+        });
+      }
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "COURSE_APPROVED",
+        entityType: "Course",
+        entityId: updated.id,
+      });
+      return { ...updated, price: Number(updated.price) };
+    });
+  },
+
+  async rejectCourse(adminUserId: string, courseId: string, reason: string) {
+    const cleanReason = reason?.trim();
+    if (!cleanReason || cleanReason.length < 5) {
+      throw new AppError("Rejection reason (at least 5 characters) is required.", 400);
+    }
+    const existing = await prisma.course.findUnique({ where: { id: courseId } });
+    if (!existing) throw new AppError("Course not found", 404);
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.course.update({
+        where: { id: courseId },
+        data: {
+          status: "REJECTED",
+          reviewedAt: new Date(),
+          reviewedByAdminId: adminUserId,
+          rejectionReason: cleanReason,
+        },
+      });
+      if (existing.organizerUserId) {
+        await createNotification(tx, {
+          userId: existing.organizerUserId,
+          type: "COURSE_ENROLLMENT",
+          title: "Course Submission Rejected",
+          message: `"${updated.title}" requires revisions: ${cleanReason}`,
+          link: "/employer/events",
+          entityType: "Course",
+          entityId: updated.id,
+        });
+      }
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "COURSE_REJECTED",
+        entityType: "Course",
+        entityId: updated.id,
+        metadata: { reason: cleanReason },
+      });
+      return { ...updated, price: Number(updated.price) };
+    });
+  },
+
+  // News CRUD & Moderation
   async listNews() {
     return prisma.newsArticle.findMany({
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ isPinned: "desc" }, { createdAt: "desc" }],
     });
   },
 
   async createNews(adminUserId: string, body: unknown) {
     const payload = newsPayloadSchema.parse(body);
     const slug = payload.slug || `${toSlug(payload.title)}-${randomUUID().slice(0, 4)}`;
+    const scheduledAt = payload.scheduledAt ? new Date(payload.scheduledAt) : null;
+    if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
+      throw new AppError("Invalid scheduled publication date.", 400);
+    }
+
+    const publishedAt =
+      payload.status === "PUBLISHED" ? scheduledAt ?? new Date() : null;
 
     const created = await prisma.newsArticle.create({
       data: {
@@ -1279,13 +1797,16 @@ export const adminService = {
         content: payload.content,
         category: payload.category,
         author: payload.author,
+        authorDesignation: payload.authorDesignation || "Editorial Board",
         coverImage: payload.coverImage || null,
         readingTime: payload.readingTime,
         status: payload.status as PublishStatus,
         isFeatured: payload.isFeatured,
+        isPinned: payload.isPinned,
+        scheduledAt,
         seoTitle: payload.seoTitle || null,
         seoDescription: payload.seoDescription || null,
-        publishedAt: payload.status === "PUBLISHED" ? new Date() : null,
+        publishedAt,
       },
     });
     await recordAuditLog(prisma, {
@@ -1305,6 +1826,13 @@ export const adminService = {
     });
     if (!existing) throw new AppError("Article not found", 404);
 
+    const scheduledAt =
+      payload.scheduledAt !== undefined
+        ? payload.scheduledAt
+          ? new Date(payload.scheduledAt)
+          : null
+        : existing.scheduledAt;
+
     const updated = await prisma.newsArticle.update({
       where: { id: articleId },
       data: {
@@ -1315,23 +1843,30 @@ export const adminService = {
           ? { category: payload.category }
           : {}),
         ...(payload.author !== undefined ? { author: payload.author } : {}),
+        ...(payload.authorDesignation !== undefined
+          ? { authorDesignation: payload.authorDesignation || null }
+          : {}),
         ...(payload.coverImage !== undefined
           ? { coverImage: payload.coverImage || null }
           : {}),
         ...(payload.readingTime !== undefined
           ? { readingTime: payload.readingTime }
           : {}),
+        ...(payload.scheduledAt !== undefined ? { scheduledAt } : {}),
         ...(payload.status !== undefined
           ? {
-            status: payload.status as PublishStatus,
-            publishedAt:
-              payload.status === "PUBLISHED" && !existing.publishedAt
-                ? new Date()
-                : existing.publishedAt,
-          }
+              status: payload.status as PublishStatus,
+              publishedAt:
+                payload.status === "PUBLISHED"
+                  ? scheduledAt ?? existing.publishedAt ?? new Date()
+                  : existing.publishedAt,
+            }
           : {}),
         ...(payload.isFeatured !== undefined
           ? { isFeatured: payload.isFeatured }
+          : {}),
+        ...(payload.isPinned !== undefined
+          ? { isPinned: payload.isPinned }
           : {}),
         ...(payload.seoTitle !== undefined
           ? { seoTitle: payload.seoTitle || null }
@@ -1348,6 +1883,144 @@ export const adminService = {
       entityId: updated.id,
     });
     return updated;
+  },
+
+  async approveNews(
+    adminUserId: string,
+    articleId: string,
+    body?: { scheduledAt?: string | null; isFeatured?: boolean; isPinned?: boolean }
+  ) {
+    const existing = await prisma.newsArticle.findUnique({
+      where: { id: articleId },
+    });
+    if (!existing) throw new AppError("Article not found", 404);
+
+    const now = new Date();
+    const scheduledAt = body?.scheduledAt ? new Date(body.scheduledAt) : null;
+    if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
+      throw new AppError("Invalid scheduled publication time.", 400);
+    }
+
+    const isImmediate = !scheduledAt || scheduledAt.getTime() <= now.getTime();
+    const publishedAt = isImmediate ? now : scheduledAt;
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.newsArticle.update({
+        where: { id: articleId },
+        data: {
+          status: "PUBLISHED",
+          scheduledAt,
+          publishedAt,
+          reviewedAt: now,
+          reviewedByAdminId: adminUserId,
+          rejectionReason: null,
+          ...(body?.isFeatured !== undefined ? { isFeatured: body.isFeatured } : {}),
+          ...(body?.isPinned !== undefined ? { isPinned: body.isPinned } : {}),
+        },
+      });
+
+      if (existing.authorUserId) {
+        await createNotification(tx, {
+          userId: existing.authorUserId,
+          type: "SYSTEM",
+          title: isImmediate
+            ? "News Article Published"
+            : "News Article Scheduled",
+          message: isImmediate
+            ? `Your article "${updated.title}" has been approved and published.`
+            : `Your article "${updated.title}" is approved and scheduled for ${scheduledAt!.toLocaleString("en-IN")}.`,
+          link: `/news/${updated.slug}`,
+          entityType: "NewsArticle",
+          entityId: updated.id,
+        });
+      }
+
+      if (isImmediate) {
+        const eligibleReaders = await tx.user.findMany({
+          where: {
+            status: "ACTIVE",
+            ...(existing.authorUserId ? { id: { not: existing.authorUserId } } : {}),
+            subscriptions: {
+              some: {
+                status: "ACTIVE",
+                revokedAt: null,
+                startsAt: { lte: now },
+                endsAt: { gt: now },
+                newsPostAccessSnapshot: true,
+              },
+            },
+          },
+          select: { id: true },
+          take: 50,
+        });
+        for (const u of eligibleReaders) {
+          await createNotification(tx, {
+            userId: u.id,
+            type: "SYSTEM",
+            title: "New Healthcare News Published",
+            message: `${updated.title} (${updated.category})`,
+            link: `/news/${updated.slug}`,
+            entityType: "NewsArticle",
+            entityId: updated.id,
+          });
+        }
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "NEWS_APPROVED",
+        entityType: "NewsArticle",
+        entityId: updated.id,
+        metadata: { scheduledAt: scheduledAt?.toISOString() ?? null },
+      });
+
+      return updated;
+    });
+  },
+
+  async rejectNews(adminUserId: string, articleId: string, reason: string) {
+    const cleanReason = reason?.trim();
+    if (!cleanReason || cleanReason.length < 5) {
+      throw new AppError("Rejection reason (at least 5 characters) is required.", 400);
+    }
+    const existing = await prisma.newsArticle.findUnique({
+      where: { id: articleId },
+    });
+    if (!existing) throw new AppError("Article not found", 404);
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.newsArticle.update({
+        where: { id: articleId },
+        data: {
+          status: "REJECTED",
+          reviewedAt: new Date(),
+          reviewedByAdminId: adminUserId,
+          rejectionReason: cleanReason,
+        },
+      });
+
+      if (existing.authorUserId) {
+        await createNotification(tx, {
+          userId: existing.authorUserId,
+          type: "SYSTEM",
+          title: "News Article Revision Requested",
+          message: `"${updated.title}" was not approved: ${cleanReason}`,
+          link: "/job-seeker/news",
+          entityType: "NewsArticle",
+          entityId: updated.id,
+        });
+      }
+
+      await recordAuditLog(tx, {
+        actorUserId: adminUserId,
+        action: "NEWS_REJECTED",
+        entityType: "NewsArticle",
+        entityId: updated.id,
+        metadata: { reason: cleanReason },
+      });
+
+      return updated;
+    });
   },
 
   // Plans, Subscriptions & Payments

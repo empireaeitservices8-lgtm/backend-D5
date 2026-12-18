@@ -24,13 +24,23 @@ import {
   createAdminEvent,
   updateAdminEvent,
   listAdminEventRegistrations,
+  approveAdminEvent,
+  rejectAdminEvent,
+  cancelAdminEvent,
+  archiveAdminEvent,
+  markAdminEventAttendance,
+  dispatchAdminEventReminders,
   listAdminCourses,
   createAdminCourse,
   updateAdminCourse,
   completeAdminCourseEnrollment,
+  approveAdminCourse,
+  rejectAdminCourse,
   listAdminNews,
   createAdminNews,
   updateAdminNews,
+  approveAdminNews,
+  rejectAdminNews,
   listAdminPlans,
   createAdminPlan,
   updateAdminPlan,
@@ -102,17 +112,27 @@ router.delete("/categories/:id", deleteAdminCategory);
 // Events, Courses & News
 router.get("/events", listAdminEvents);
 router.post("/events", createAdminEvent);
+router.post("/events/send-reminders", dispatchAdminEventReminders);
 router.patch("/events/:id", updateAdminEvent);
+router.post("/events/:id/approve", approveAdminEvent);
+router.post("/events/:id/reject", rejectAdminEvent);
+router.post("/events/:id/cancel", cancelAdminEvent);
+router.post("/events/:id/archive", archiveAdminEvent);
 router.get("/events/:id/registrations", listAdminEventRegistrations);
+router.patch("/events/:id/registrations/:registrationId/attend", markAdminEventAttendance);
 
 router.get("/courses", listAdminCourses);
 router.post("/courses", createAdminCourse);
 router.patch("/courses/:id", updateAdminCourse);
+router.post("/courses/:id/approve", approveAdminCourse);
+router.post("/courses/:id/reject", rejectAdminCourse);
 router.patch("/course-enrollments/:id/complete", completeAdminCourseEnrollment);
 
 router.get("/news", listAdminNews);
 router.post("/news", createAdminNews);
 router.patch("/news/:id", updateAdminNews);
+router.post("/news/:id/approve", approveAdminNews);
+router.post("/news/:id/reject", rejectAdminNews);
 
 // Membership & Payments
 router.get("/plans", listAdminPlans);

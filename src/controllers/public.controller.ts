@@ -1,10 +1,24 @@
 import type { Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
+import { env } from "../config/env";
+import { authService } from "../services/auth.service";
 import { contentService } from "../services/content.service";
 import { jobSeekerJobService } from "../services/jobSeekerJob.service";
 import { billingService } from "../services/billing.service";
 import { supportService } from "../services/support.service";
 import { sendSuccess } from "../utils/apiResponse";
 import { getParamId } from "../utils/requestHelpers";
+
+async function resolveOptionalUserId(req: Request): Promise<string | undefined> {
+  const token = req.cookies?.[env.COOKIE_NAME];
+  if (typeof token !== "string" || !token) return undefined;
+  try {
+    const user = await authService.validateSession(token);
+    return user.id;
+  } catch {
+    return undefined;
+  }
+}
 
 export const getPublicHome = async (
   _req: Request,
@@ -160,7 +174,8 @@ export const listPublicNews = async (
   next: NextFunction
 ) => {
   try {
-    const data = await contentService.listPublishedNews(req.query);
+    const viewerUserId = await resolveOptionalUserId(req);
+    const data = await contentService.listPublishedNews(req.query, viewerUserId);
     sendSuccess(res, "News articles retrieved", data);
   } catch (error) {
     next(error);
@@ -174,7 +189,18 @@ export const getPublicNewsBySlug = async (
 ) => {
   try {
     const slug = getParamId(req, "slug", "Article slug");
-    const data = await contentService.getPublishedNewsBySlug(slug);
+    const viewerUserId = await resolveOptionalUserId(req);
+    const rawKey = viewerUserId
+      ? `user:${viewerUserId}`
+      : `anon:${createHash("sha256")
+          .update(`${req.ip || ""}|${req.headers["user-agent"] || ""}`)
+          .digest("hex")
+          .slice(0, 40)}`;
+    const data = await contentService.getPublishedNewsBySlug(
+      slug,
+      rawKey,
+      viewerUserId
+    );
     sendSuccess(res, "News article retrieved", data);
   } catch (error) {
     next(error);

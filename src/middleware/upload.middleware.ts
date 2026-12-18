@@ -146,6 +146,16 @@ export const uploadNetworkPostImage = wrapMulter(
   "Post image must not exceed 5 MB"
 );
 
+export const uploadNewsCoverImage = wrapMulter(
+  upload.single("coverImage"),
+  "News cover image must not exceed 5 MB"
+);
+
+export const uploadEventBannerImage = wrapMulter(
+  upload.single("bannerImage"),
+  "Event banner image must not exceed 5 MB"
+);
+
 export const uploadEmployerLogo = wrapMulter(
   upload.single("logo"),
   "Logo image must not exceed 5 MB"

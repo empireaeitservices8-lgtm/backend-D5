@@ -393,6 +393,104 @@ export const listAdminEventRegistrations = async (
   }
 };
 
+export const approveAdminEvent = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Event ID");
+    const data = await adminService.approveEvent(admin.id, id, req.body);
+    sendSuccess(res, "Event approved and published", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectAdminEvent = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Event ID");
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason : "";
+    const data = await adminService.rejectEvent(admin.id, id, reason);
+    sendSuccess(res, "Event rejected", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const cancelAdminEvent = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Event ID");
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason : undefined;
+    const data = await adminService.cancelEventByAdmin(admin.id, id, reason);
+    sendSuccess(res, "Event cancelled", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const archiveAdminEvent = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Event ID");
+    const data = await adminService.archiveEvent(admin.id, id);
+    sendSuccess(res, "Event archived", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const markAdminEventAttendance = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const eventId = getParamId(req, "id", "Event ID");
+    const registrationId = getParamId(req, "registrationId", "Registration ID");
+    const data = await adminService.markEventRegistrationAttended(
+      admin.id,
+      eventId,
+      registrationId
+    );
+    sendSuccess(res, "Event attendance confirmed", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const dispatchAdminEventReminders = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const data = await adminService.sendUpcomingEventReminders(admin.id);
+    sendSuccess(res, "Upcoming event reminders processed", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const listAdminCourses = async (
   _req: Request,
   res: Response,
@@ -450,6 +548,38 @@ export const completeAdminCourseEnrollment = async (
   }
 };
 
+export const approveAdminCourse = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Course ID");
+    const data = await adminService.approveCourse(admin.id, id, req.body);
+    sendSuccess(res, "Course approved and published", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectAdminCourse = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Course ID");
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason : "";
+    const data = await adminService.rejectCourse(admin.id, id, reason);
+    sendSuccess(res, "Course rejected", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const listAdminNews = async (
   _req: Request,
   res: Response,
@@ -487,6 +617,38 @@ export const updateAdminNews = async (
     const id = getParamId(req, "id", "Article ID");
     const data = await adminService.updateNews(admin.id, id, req.body);
     sendSuccess(res, "Article updated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const approveAdminNews = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Article ID");
+    const data = await adminService.approveNews(admin.id, id, req.body);
+    sendSuccess(res, "News article approved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectAdminNews = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Article ID");
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason : "";
+    const data = await adminService.rejectNews(admin.id, id, reason);
+    sendSuccess(res, "News article rejected", data);
   } catch (error) {
     next(error);
   }

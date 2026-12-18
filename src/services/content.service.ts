@@ -66,8 +66,20 @@ const publicDirectoryQuerySchema = z.object({
 
 const eventQuerySchema = z.object({
   search: z.string().trim().optional(),
-  category: z.enum(["CONFERENCE", "WORKSHOP", "WEBINAR", "COURSE"]).optional(),
+  category: z
+    .enum([
+      "CONFERENCE",
+      "WORKSHOP",
+      "WEBINAR",
+      "COURSE",
+      "JOB_FAIR",
+      "HEALTH_FAIR",
+      "SHORT_COURSE",
+    ])
+    .optional(),
   mode: z.enum(["ONLINE", "OFFLINE", "HYBRID"]).optional(),
+  dateFrom: z.string().optional(),
+  dateTo: z.string().optional(),
   freeOnly: z
     .enum(["true", "false"])
     .optional()
@@ -131,6 +143,7 @@ function formatEvent(
     include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } };
   }>
 ) {
+  const effectiveDeadline = e.registrationDeadline ?? e.startDate;
   return {
     id: e.id,
     title: e.title,
@@ -141,20 +154,35 @@ function formatEvent(
     status: e.status,
     startDate: e.startDate.toISOString(),
     endDate: e.endDate?.toISOString() ?? undefined,
+    registrationDeadline: e.registrationDeadline?.toISOString() ?? undefined,
     location: e.location,
     meetingLink: undefined, // Never expose private meeting links publicly
     duration: e.duration,
     price: Number(e.price),
+    isFree: Number(e.price) === 0,
     currency: e.currency,
     capacity: e.capacity ?? undefined,
     registeredCount: e._count.registrations,
     certificateProvided: e.certificateProvided,
     registrationOpen:
       e.status === "PUBLISHED" &&
-      e.startDate.getTime() > Date.now() &&
+      effectiveDeadline.getTime() > Date.now() &&
       (e.capacity === null || e._count.registrations < e.capacity),
     image: e.bannerImage ?? undefined,
     isFeatured: e.isFeatured,
+  };
+}
+
+function publishedNewsWhere(
+  now = new Date(),
+  extra: Prisma.NewsArticleWhereInput = {}
+): Prisma.NewsArticleWhereInput {
+  return {
+    status: "PUBLISHED",
+    AND: [
+      { OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
+      extra,
+    ],
   };
 }
 
@@ -210,8 +238,8 @@ export const contentService = {
         take: 4,
       }),
       prisma.newsArticle.findMany({
-        where: { status: "PUBLISHED" },
-        orderBy: [{ isFeatured: "desc" }, { publishedAt: "desc" }],
+        where: publishedNewsWhere(now),
+        orderBy: [{ isPinned: "desc" }, { isFeatured: "desc" }, { publishedAt: "desc" }],
         take: 3,
       }),
       prisma.masterCategory.findMany({
@@ -275,10 +303,13 @@ export const contentService = {
         excerpt: n.excerpt,
         category: n.category,
         author: n.author,
+        authorDesignation: n.authorDesignation ?? undefined,
         coverImage: n.coverImage ?? undefined,
         readingTime: n.readingTime,
         publishedAt: (n.publishedAt ?? n.createdAt).toISOString(),
         isFeatured: n.isFeatured,
+        isPinned: n.isPinned,
+        viewCount: n.viewCount,
       })),
       specialties,
       contentSections: sections,
@@ -715,8 +746,24 @@ export const contentService = {
 
   // Public & Job Seeker Events
   async listPublishedEvents(query: unknown) {
-    const { search, category, mode, freeOnly, certificateOnly, page, limit } =
-      eventQuerySchema.parse(query);
+    const {
+      search,
+      category,
+      mode,
+      dateFrom,
+      dateTo,
+      freeOnly,
+      certificateOnly,
+      page,
+      limit,
+    } = eventQuerySchema.parse(query);
+
+    const parsedFrom =
+      dateFrom && !Number.isNaN(Date.parse(dateFrom))
+        ? new Date(dateFrom)
+        : undefined;
+    const parsedTo =
+      dateTo && !Number.isNaN(Date.parse(dateTo)) ? new Date(dateTo) : undefined;
 
     const where: Prisma.EventWhereInput = {
       status: "PUBLISHED",
@@ -724,6 +771,14 @@ export const contentService = {
       ...(mode ? { mode: mode as EventMode } : {}),
       ...(freeOnly ? { price: { equals: 0 } } : {}),
       ...(certificateOnly ? { certificateProvided: true } : {}),
+      ...(parsedFrom || parsedTo
+        ? {
+            startDate: {
+              ...(parsedFrom ? { gte: parsedFrom } : {}),
+              ...(parsedTo ? { lte: parsedTo } : {}),
+            },
+          }
+        : {}),
       ...(search
         ? {
             OR: [
@@ -794,19 +849,32 @@ export const contentService = {
     const { eventId } = registerEventSchema.parse(body);
 
     return prisma.$transaction(async (tx) => {
-      const event = await tx.event.findFirst({
-        where: { id: eventId, status: "PUBLISHED" },
-        include: { _count: { select: { registrations: { where: { status: { not: "CANCELLED" } } } } } },
-      });
-      if (!event) throw new AppError("Event not found or unavailable", 404);
-      if (event.startDate.getTime() <= Date.now()) {
-        throw new AppError("Registration for this event has closed", 400);
+      // Acquire row lock on the event so concurrent registrations cannot exceed capacity
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string;
+          title: string;
+          status: string;
+          startDate: Date;
+          registrationDeadline: Date | null;
+          capacity: number | null;
+          price: Prisma.Decimal | number | string;
+        }>
+      >`SELECT id, title, status, start_date AS startDate, registration_deadline AS registrationDeadline, capacity, price FROM events WHERE id = ${eventId} FOR UPDATE`;
+
+      const event = locked[0];
+      if (!event || event.status !== "PUBLISHED") {
+        throw new AppError("Event not found or unavailable", 404);
       }
-      if (
-        event.capacity !== null &&
-        event._count.registrations >= event.capacity
-      ) {
-        throw new AppError("This event has reached maximum capacity", 400);
+      if (Number(event.price) > 0) {
+        throw new AppError(
+          "Paid event registration checkout is deferred until live payment gateway integration is approved.",
+          400
+        );
+      }
+      const effectiveDeadline = event.registrationDeadline ?? event.startDate;
+      if (new Date(effectiveDeadline).getTime() <= Date.now()) {
+        throw new AppError("Registration deadline for this event has passed", 400);
       }
 
       const existing = await tx.eventRegistration.findUnique({
@@ -814,6 +882,16 @@ export const contentService = {
       });
       if (existing && existing.status !== "CANCELLED") {
         throw new AppError("You are already registered for this event", 409);
+      }
+
+      const activeRegistrationsCount = await tx.eventRegistration.count({
+        where: { eventId, status: { not: "CANCELLED" } },
+      });
+      if (
+        event.capacity !== null &&
+        activeRegistrationsCount >= event.capacity
+      ) {
+        throw new AppError("This event has reached maximum capacity", 400);
       }
 
       const reg = existing
@@ -976,6 +1054,12 @@ export const contentService = {
         where: { id: courseId, status: "PUBLISHED" },
       });
       if (!course) throw new AppError("Course not found or unavailable", 404);
+      if (Number(course.price) > 0) {
+        throw new AppError(
+          "Paid course checkout is deferred until live payment gateway integration is approved.",
+          400
+        );
+      }
 
       const existing = await tx.courseEnrollment.findUnique({
         where: { courseId_userId: { courseId, userId } },
@@ -1020,10 +1104,10 @@ export const contentService = {
   },
 
   // Public News
-  async listPublishedNews(query: unknown) {
+  async listPublishedNews(query: unknown, viewerUserId?: string) {
     const { search, category, page, limit } = newsQuerySchema.parse(query);
-    const where: Prisma.NewsArticleWhereInput = {
-      status: "PUBLISHED",
+    const now = new Date();
+    const where = publishedNewsWhere(now, {
       ...(category && category !== "ALL" ? { category } : {}),
       ...(search
         ? {
@@ -1031,20 +1115,40 @@ export const contentService = {
               { title: { contains: search } },
               { excerpt: { contains: search } },
               { content: { contains: search } },
+              { author: { contains: search } },
             ],
           }
         : {}),
-    };
+    });
 
     const [rows, total] = await Promise.all([
       prisma.newsArticle.findMany({
         where,
-        orderBy: [{ isFeatured: "desc" }, { publishedAt: "desc" }],
+        orderBy: [
+          { isPinned: "desc" },
+          { isFeatured: "desc" },
+          { publishedAt: "desc" },
+        ],
         skip: (page - 1) * limit,
         take: limit,
       }),
       prisma.newsArticle.count({ where }),
     ]);
+
+    const bookmarkedIds =
+      viewerUserId && rows.length > 0
+        ? new Set(
+            (
+              await prisma.newsBookmark.findMany({
+                where: {
+                  userId: viewerUserId,
+                  articleId: { in: rows.map((r) => r.id) },
+                },
+                select: { articleId: true },
+              })
+            ).map((b) => b.articleId)
+          )
+        : new Set<string>();
 
     return {
       items: rows.map((n) => ({
@@ -1054,10 +1158,14 @@ export const contentService = {
         excerpt: n.excerpt,
         category: n.category,
         author: n.author,
+        authorDesignation: n.authorDesignation ?? undefined,
         coverImage: n.coverImage ?? undefined,
         readingTime: n.readingTime,
         publishedAt: (n.publishedAt ?? n.createdAt).toISOString(),
         isFeatured: n.isFeatured,
+        isPinned: n.isPinned,
+        viewCount: n.viewCount,
+        isBookmarked: bookmarkedIds.has(n.id),
       })),
       total,
       page,
@@ -1066,13 +1174,57 @@ export const contentService = {
     };
   },
 
-  async getPublishedNewsBySlug(slug: string) {
+  async getPublishedNewsBySlug(
+    slug: string,
+    viewerKey?: string,
+    viewerUserId?: string
+  ) {
+    const now = new Date();
     const article = await prisma.newsArticle.findFirst({
-      where: { slug, status: "PUBLISHED" },
+      where: publishedNewsWhere(now, { slug }),
     });
     if (!article) throw new AppError("Article not found", 404);
+
+    let viewCount = article.viewCount;
+    if (viewerKey) {
+      try {
+        const [, updatedArticle] = await prisma.$transaction([
+          prisma.newsArticleView.create({
+            data: { articleId: article.id, viewerKey },
+          }),
+          prisma.newsArticle.update({
+            where: { id: article.id },
+            data: { viewCount: { increment: 1 } },
+            select: { viewCount: true },
+          }),
+        ]);
+        viewCount = updatedArticle.viewCount;
+      } catch (err) {
+        if (
+          !(
+            err instanceof Prisma.PrismaClientKnownRequestError &&
+            err.code === "P2002"
+          )
+        ) {
+          throw err;
+        }
+      }
+    }
+
+    const bookmark = viewerUserId
+      ? await prisma.newsBookmark.findUnique({
+          where: {
+            articleId_userId: { articleId: article.id, userId: viewerUserId },
+          },
+          select: { id: true },
+        })
+      : null;
+
     return {
       ...article,
+      viewCount,
+      authorDesignation: article.authorDesignation ?? undefined,
+      isBookmarked: Boolean(bookmark),
       publishedAt: (article.publishedAt ?? article.createdAt).toISOString(),
     };
   },
