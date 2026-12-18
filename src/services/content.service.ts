@@ -9,6 +9,7 @@ import {
 import { AppError } from "../utils/AppError";
 import { createNotification } from "./notification.service";
 import { jobSeekerJobService } from "./jobSeekerJob.service";
+import { reviewService } from "./review.service";
 
 function activeSubscriptionFilter(
   flag: "portfolioAccessSnapshot" | "featuredProfileAccessSnapshot"
@@ -46,8 +47,10 @@ const publicDirectoryQuerySchema = z.object({
   location: z.string().trim().optional(),
   organizationType: z.string().trim().optional(),
   specialty: z.string().trim().optional(),
+  qualification: z.string().trim().optional(),
   availability: z.string().trim().optional(),
   minExperience: z.coerce.number().int().min(0).optional(),
+  minRating: z.coerce.number().min(0).max(5).optional(),
   verifiedOnly: z
     .enum(["true", "false"])
     .optional()
@@ -438,20 +441,35 @@ export const contentService = {
       search,
       location,
       specialty,
+      qualification,
+      availability,
       minExperience,
+      minRating,
       verifiedOnly,
+      sort,
       page,
       limit,
     } = publicDirectoryQuerySchema.parse(query);
 
     const conditions: Prisma.JobSeekerProfileWhereInput[] = [
       { visibleToEmployers: true },
+      { verificationStatus: "VERIFIED" },
       { user: activeSubscriptionFilter("portfolioAccessSnapshot") },
     ];
     if (verifiedOnly) conditions.push({ verificationStatus: "VERIFIED" });
     if (specialty) conditions.push({ specialty: { contains: specialty } });
+    if (availability === "OPEN_TO_WORK" || availability === "AVAILABLE_IMMEDIATELY") {
+      conditions.push({ openToWork: true });
+    } else if (availability === "NOT_AVAILABLE") {
+      conditions.push({ openToWork: false });
+    }
     if (minExperience !== undefined) {
       conditions.push({ experienceYears: { gte: minExperience } });
+    }
+    if (qualification) {
+      conditions.push({
+        education: { some: { degree: { contains: qualification } } },
+      });
     }
     if (location) {
       conditions.push({
@@ -468,30 +486,48 @@ export const contentService = {
           { user: { fullName: { contains: search } } },
           { designation: { contains: search } },
           { specialty: { contains: search } },
+          { education: { some: { degree: { contains: search } } } },
           { skills: { some: { name: { contains: search } } } },
         ],
       });
     }
 
+    const now = new Date();
     const where: Prisma.JobSeekerProfileWhereInput = { AND: conditions };
 
-    const [rows, total] = await Promise.all([
-      prisma.jobSeekerProfile.findMany({
-        where,
-        orderBy: [{ verificationStatus: "desc" }, { experienceYears: "desc" }],
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          user: { select: { fullName: true } },
-          education: true,
-          skills: true,
+    const matchingRows = await prisma.jobSeekerProfile.findMany({
+      where,
+      orderBy: [{ verificationStatus: "desc" }, { experienceYears: "desc" }],
+      include: {
+        user: {
+          select: {
+            fullName: true,
+            subscriptions: {
+              where: {
+                status: "ACTIVE",
+                revokedAt: null,
+                startsAt: { lte: now },
+                endsAt: { gt: now },
+                featuredProfileAccessSnapshot: true,
+                ...(env.NODE_ENV === "production" ? { isTestSubscription: false } : {}),
+              },
+              take: 1,
+              select: { id: true },
+            },
+          },
         },
-      }),
-      prisma.jobSeekerProfile.count({ where }),
-    ]);
+        education: true,
+        skills: true,
+      },
+    });
 
-    return {
-      items: rows.map((p, idx) => ({
+    const ratingMap = await reviewService.getAggregatesForProfiles(
+      matchingRows.map((p) => p.id)
+    );
+
+    const mapped = matchingRows.map((p, idx) => {
+      const agg = ratingMap.get(p.id);
+      return {
         id: p.id,
         fullName: p.user.fullName,
         initials: getInitials(p.user.fullName),
@@ -500,38 +536,120 @@ export const contentService = {
         qualification: p.education.map((e) => e.degree).join(", ") || "",
         experienceYears: p.experienceYears,
         location: [p.city, p.state].filter(Boolean).join(", ") || p.country,
-        rating: 0,
-        reviewCount: 0,
+        rating: agg?.averageRating ?? 0,
+        reviewCount: agg?.reviewCount ?? 0,
         isVerified: p.verificationStatus === "VERIFIED",
+        isFeatured: p.user.subscriptions.length > 0,
         availability: p.openToWork ? "OPEN_TO_WORK" : "NOT_AVAILABLE",
         skills: p.skills.map((s) => s.name),
         profileImage: p.profileImage ?? undefined,
         avatarColor: brandPalette[idx % brandPalette.length],
-      })),
+      };
+    });
+
+    const ratingFiltered =
+      minRating !== undefined && minRating > 0
+        ? mapped.filter((item) => item.reviewCount > 0 && item.rating >= minRating)
+        : mapped;
+
+    ratingFiltered.sort((a, b) => {
+      switch (sort) {
+        case "MOST_EXPERIENCED":
+          return b.experienceYears - a.experienceYears;
+        case "NAME_ASC":
+          return a.fullName.localeCompare(b.fullName);
+        case "NAME_DESC":
+          return b.fullName.localeCompare(a.fullName);
+        case "VERIFIED_FIRST":
+          return (
+            Number(b.isVerified) - Number(a.isVerified) ||
+            b.rating - a.rating ||
+            b.reviewCount - a.reviewCount
+          );
+        case "HIGHEST_RATED":
+        default: {
+          // Genuine rating ranking only (never boost paid featured placement above higher ratings)
+          const scoreA = a.reviewCount > 0 ? a.rating : -1;
+          const scoreB = b.reviewCount > 0 ? b.rating : -1;
+          return (
+            scoreB - scoreA ||
+            b.reviewCount - a.reviewCount ||
+            b.experienceYears - a.experienceYears
+          );
+        }
+      }
+    });
+
+    const total = ratingFiltered.length;
+    const totalPages = Math.ceil(total / limit);
+    const items = ratingFiltered.slice((page - 1) * limit, page * limit);
+
+    return {
+      items,
       total,
       page,
       limit,
-      totalPages: Math.ceil(total / limit),
+      totalPages,
+      stats: {
+        totalProfessionals: mapped.length,
+        verifiedProfessionals: mapped.filter((m) => m.isVerified).length,
+        availableProfessionals: mapped.filter(
+          (m) => m.availability === "OPEN_TO_WORK"
+        ).length,
+      },
     };
   },
 
   async getPublicProfessionalById(profileId: string) {
+    const now = new Date();
     const p = await prisma.jobSeekerProfile.findFirst({
       where: {
         id: profileId,
         visibleToEmployers: true,
+        verificationStatus: "VERIFIED",
         user: activeSubscriptionFilter("portfolioAccessSnapshot"),
       },
       include: {
-        user: { select: { fullName: true, email: true, phone: true } },
+        user: {
+          select: {
+            fullName: true,
+            subscriptions: {
+              where: {
+                status: "ACTIVE",
+                revokedAt: null,
+                startsAt: { lte: now },
+                endsAt: { gt: now },
+                featuredProfileAccessSnapshot: true,
+                ...(env.NODE_ENV === "production" ? { isTestSubscription: false } : {}),
+              },
+              take: 1,
+              select: { id: true },
+            },
+          },
+        },
         education: { orderBy: { graduationYear: "desc" } },
         workExperience: { orderBy: { startDate: "desc" } },
         certifications: true,
+        registrations: true,
         languages: true,
         skills: true,
+        portfolioItems: {
+          where: { isPublished: true },
+          orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+        },
       },
     });
     if (!p) throw new AppError("Professional profile not found", 404);
+
+    const [reviewData, connectionCount] = await Promise.all([
+      reviewService.getPublicProfileReviews(p.id),
+      prisma.professionalConnection.count({
+        where: {
+          status: "ACCEPTED",
+          OR: [{ requesterId: p.id }, { recipientId: p.id }],
+        },
+      }),
+    ]);
 
     return {
       id: p.id,
@@ -542,15 +660,17 @@ export const contentService = {
       qualification: p.education.map((e) => e.degree).join(", ") || "",
       experienceYears: p.experienceYears,
       location: [p.city, p.state, p.country].filter(Boolean).join(", "),
-      rating: 0,
-      reviewCount: 0,
+      rating: reviewData.averageRating,
+      reviewCount: reviewData.reviewCount,
+      ratingDistribution: reviewData.distribution,
+      connectionCount,
       isVerified: p.verificationStatus === "VERIFIED",
+      isFeatured: p.user.subscriptions.length > 0,
       availability: p.openToWork ? "OPEN_TO_WORK" : "NOT_AVAILABLE",
       skills: p.skills.map((s) => s.name),
       profileImage: p.profileImage ?? undefined,
       avatarColor: brandPalette[0],
-      email: p.showContactDetails ? p.user.email : undefined,
-      phone: p.showContactDetails ? (p.user.phone ?? undefined) : undefined,
+      // Never expose private email, phone, resumes, or credential document files publicly
       details: {
         summary: p.professionalSummary ?? "",
         education: p.education,
@@ -563,11 +683,32 @@ export const contentService = {
           isCurrent: w.currentlyWorking,
           description: w.responsibilities ?? "",
         })),
-        certifications: p.certifications,
+        certifications: p.certifications.map((c) => ({
+          id: c.id,
+          name: c.name,
+          issuingOrganization: c.issuingOrganization,
+          issuedYear: c.issueDate ? c.issueDate.getFullYear() : undefined,
+          expiryYear: c.expiryDate ? c.expiryDate.getFullYear() : undefined,
+        })),
+        registrations: p.registrations.map((r) => ({
+          id: r.id,
+          councilName: r.councilName,
+          registrationNumber: r.registrationNumber,
+          registrationDate: r.registrationDate.toISOString().slice(0, 10),
+          expiryDate: r.expiryDate ? r.expiryDate.toISOString().slice(0, 10) : undefined,
+        })),
         languages: p.languages.map((l) => l.language),
         specializations: p.specialty ? [p.specialty] : [],
         preferredLocations: p.preferredLocation ? [p.preferredLocation] : [],
         preferredJobTypes: p.preferredJobType ? [p.preferredJobType] : [],
+        portfolio: p.portfolioItems.map((item) => ({
+          id: item.id,
+          title: item.title,
+          category: item.category ?? undefined,
+          description: item.description,
+          url: item.url ?? undefined,
+        })),
+        reviews: reviewData.reviews,
       },
     };
   },

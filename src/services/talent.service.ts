@@ -5,9 +5,11 @@ import { Prisma } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
 import { entitlementService } from "./entitlement.service";
 import { createNotification } from "./notification.service";
+import { reviewService } from "./review.service";
 
 const talentSortEnum = z.enum([
   "VERIFIED_FIRST",
+  "HIGHEST_RATED",
   "EXPERIENCE_DESC",
   "EXPERIENCE_ASC",
   "RECENT",
@@ -211,20 +213,6 @@ export const talentService = {
       limit,
     } = talentSearchQuerySchema.parse(query);
 
-    // Genuine candidate rating records do not exist before Phase 6; never fabricate ratings.
-    if (minRating !== undefined && minRating > 0) {
-      return {
-        items: [],
-        total: 0,
-        page,
-        limit,
-        totalPages: 0,
-        ratingFilterSupported: false,
-        ratingFilterNote:
-          "Candidate rating filter (4+ stars) requires verified rating records and is deferred to Phase 6.",
-      };
-    }
-
     const conditions: Prisma.JobSeekerProfileWhereInput[] = [
       ...eligibleTalentBaseConditions,
     ];
@@ -287,12 +275,10 @@ export const talentService = {
     const portfolioFilter = buildTalentPortfolioSubscriptionFilter(now);
     const where: Prisma.JobSeekerProfileWhereInput = { AND: conditions };
 
-    const [rows, total, savedRows] = await Promise.all([
+    const [allRows, savedRows] = await Promise.all([
       prisma.jobSeekerProfile.findMany({
         where,
         orderBy,
-        skip: (page - 1) * limit,
-        take: limit,
         include: {
           user: {
             select: {
@@ -311,17 +297,20 @@ export const talentService = {
           skills: true,
         },
       }),
-      prisma.jobSeekerProfile.count({ where }),
       prisma.savedCandidate.findMany({
         where: { employerId: employer.id },
         select: { jobSeekerId: true },
       }),
     ]);
 
+    const ratingMap = await reviewService.getAggregatesForProfiles(
+      allRows.map((p) => p.id)
+    );
     const savedSet = new Set(savedRows.map((s) => s.jobSeekerId));
 
-    return {
-      items: rows.map((p) => ({
+    let formatted = allRows.map((p) => {
+      const agg = ratingMap.get(p.id);
+      return {
         id: p.id,
         userId: p.userId,
         fullName: p.user.fullName,
@@ -337,17 +326,39 @@ export const talentService = {
         openToWork: p.openToWork,
         isVerified: p.verificationStatus === "VERIFIED",
         hasPublicPortfolio: p.user.subscriptions.length > 0,
+        rating: agg?.averageRating ?? 0,
+        reviewCount: agg?.reviewCount ?? 0,
         skills: p.skills.map((s) => s.name),
         summary: p.professionalSummary ?? "",
         isSaved: savedSet.has(p.id),
-      })),
+      };
+    });
+
+    if (minRating !== undefined && minRating > 0) {
+      formatted = formatted.filter(
+        (cand) => cand.reviewCount > 0 && cand.rating >= minRating
+      );
+    }
+
+    if (sort === "HIGHEST_RATED") {
+      formatted.sort((a, b) => {
+        const sA = a.reviewCount > 0 ? a.rating : -1;
+        const sB = b.reviewCount > 0 ? b.rating : -1;
+        return sB - sA || b.reviewCount - a.reviewCount || b.experienceYears - a.experienceYears;
+      });
+    }
+
+    const total = formatted.length;
+    const totalPages = Math.ceil(total / limit);
+    const items = formatted.slice((page - 1) * limit, page * limit);
+
+    return {
+      items,
       total,
       page,
       limit,
-      totalPages: Math.ceil(total / limit),
-      ratingFilterSupported: false,
-      ratingFilterNote:
-        "Rating filter (4+ stars) will activate once verified candidate ratings are collected in Phase 6.",
+      totalPages,
+      ratingFilterSupported: true,
     };
   },
 
@@ -363,7 +374,7 @@ export const talentService = {
     const now = new Date();
     const portfolioFilter = buildTalentPortfolioSubscriptionFilter(now);
 
-    const [profile, savedRow] = await Promise.all([
+    const [profile, savedRow, reviewData] = await Promise.all([
       prisma.jobSeekerProfile.findFirst({
         where: {
           AND: [{ id: jobSeekerId }, ...eligibleTalentBaseConditions],
@@ -409,6 +420,7 @@ export const talentService = {
         },
         select: { id: true },
       }),
+      reviewService.getPublicProfileReviews(jobSeekerId),
     ]);
 
     if (!profile) {
@@ -440,6 +452,9 @@ export const talentService = {
       willingToRelocate: profile.willingToRelocate,
       isVerified: profile.verificationStatus === "VERIFIED",
       hasPublicPortfolio: profile.user.subscriptions.length > 0,
+      rating: reviewData.averageRating,
+      reviewCount: reviewData.reviewCount,
+      ratingDistribution: reviewData.distribution,
       isSaved: Boolean(savedRow),
       summary: profile.professionalSummary ?? "",
       skills: profile.skills.map((s) => s.name),

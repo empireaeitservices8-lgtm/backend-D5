@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { adminService } from "../services/admin.service";
+import { reviewService } from "../services/review.service";
 import { credentialService } from "../services/credential.service";
 import { employerVerificationService } from "../services/employerVerification.service";
 import { supportService } from "../services/support.service";
@@ -775,6 +776,61 @@ export const reviewAdminUserReport = async (
     const id = getParamId(req, "id", "Report ID");
     const data = await adminService.reviewUserReport(admin.id, id, req.body);
     sendSuccess(res, "User report updated", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listAdminReviews = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await reviewService.listReviewsForAdmin({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      page: Number(req.query.page) || 1,
+      limit: Number(req.query.limit) || 20,
+    });
+    sendSuccess(res, "Reviews retrieved", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const moderateAdminReview = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Review ID");
+    const data = await reviewService.moderateReviewByAdmin(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Review moderated successfully", data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const resolveAdminReviewReport = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const admin = getAuthUser(req);
+    const id = getParamId(req, "id", "Review report ID");
+    const data = await reviewService.reviewReportByAdmin(
+      admin.id,
+      id,
+      req.body
+    );
+    sendSuccess(res, "Review report resolved", data);
   } catch (error) {
     next(error);
   }

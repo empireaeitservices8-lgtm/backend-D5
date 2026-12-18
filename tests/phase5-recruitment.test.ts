@@ -560,12 +560,13 @@ async function main() {
     assert(!returnedIds.has(privateCandidate.jobSeekerProfile!.id), "Non-discoverable professional leaked");
     assert(!returnedIds.has(suspendedCandidate.jobSeekerProfile!.id), "Suspended professional leaked");
 
-    // Rating filter (4+) never fabricates ratings
+    // Rating filter (4+) excludes unrated professionals without fabricating scores
     const ratingRes = await talentService.searchTalent(empBiz.id, {
+      search: `Meera Nair P5 ${stamp}`,
       minRating: 4,
     });
     assert.equal(ratingRes.total, 0);
-    assert.equal(ratingRes.ratingFilterSupported, false);
+    assert.equal(ratingRes.ratingFilterSupported, true);
 
     // Get candidate profile & shortlist & message
     const profView = await talentService.getTalentProfile(

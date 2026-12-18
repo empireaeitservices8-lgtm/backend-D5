@@ -48,6 +48,9 @@ import {
   getAdminReports,
   listAdminUserReports,
   reviewAdminUserReport,
+  listAdminReviews,
+  moderateAdminReview,
+  resolveAdminReviewReport,
 } from "../controllers/admin.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
@@ -126,6 +129,9 @@ router.get("/audit-logs", listAdminAuditLogs);
 router.get("/reports", getAdminReports);
 router.get("/user-reports", listAdminUserReports);
 router.patch("/user-reports/:id", reviewAdminUserReport);
+router.get("/reviews", listAdminReviews);
+router.patch("/reviews/:id/moderate", moderateAdminReview);
+router.patch("/review-reports/:id", resolveAdminReviewReport);
 
 export default router;
 

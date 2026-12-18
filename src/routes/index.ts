@@ -10,6 +10,8 @@ import supportRoutes from "./support.routes";
 import profileRoutes from "./profile.routes";
 import jobSeekerJobRoutes from "./jobSeekerJob.routes";
 import jobSeekerOverviewRoutes from "./jobSeekerOverview.routes";
+import portfolioRoutes from "./portfolio.routes";
+import reviewRoutes from "./review.routes";
 import resumeRoutes from "./resume.routes";
 import savedJobRoutes from "./savedJob.routes";
 import applicationRoutes from "./application.routes";
@@ -55,10 +57,12 @@ router.use("/auth", noStorePrivateResponses, authRoutes);
 router.use("/notifications", noStorePrivateResponses, notificationRoutes);
 router.use("/billing", noStorePrivateResponses, billingRoutes);
 router.use("/support", noStorePrivateResponses, supportRoutes);
+router.use("/reviews", noStorePrivateResponses, reviewRoutes);
 
 // JOB SEEKER
 router.use("/job-seeker/overview", noStorePrivateResponses, jobSeekerOverviewRoutes);
 router.use("/job-seeker/profile", noStorePrivateResponses, profileRoutes);
+router.use("/job-seeker/portfolio", noStorePrivateResponses, portfolioRoutes);
 router.use("/job-seeker/jobs", noStorePrivateResponses, jobSeekerJobRoutes);
 router.use("/job-seeker/resumes", noStorePrivateResponses, resumeRoutes);
 router.use("/job-seeker/saved-jobs", noStorePrivateResponses, savedJobRoutes);

@@ -127,6 +127,9 @@ model User {
   reportsSubmitted    UserReport[]                   @relation("UserReportsSubmitted")
   reportsReceived     UserReport[]                   @relation("UserReportsReceived")
   reportsReviewed     UserReport[]                   @relation("UserReportsReviewed")
+  moderatedReviews       ProfessionalReview[]        @relation("ReviewModerator")
+  reviewReportsSubmitted ReviewReport[]              @relation("ReviewReportsSubmitted")
+  reviewReportsReviewed  ReviewReport[]              @relation("ReviewReportsReviewed")
 
   @@index([role])
   @@index([status])
@@ -191,6 +194,8 @@ model JobSeekerProfile {
   savedByEmployers   SavedCandidate[]
   sentConnections    ProfessionalConnection[] @relation("ConnectionRequester")
   receivedConnections ProfessionalConnection[] @relation("ConnectionRecipient")
+  portfolioItems     PortfolioItem[]
+  reviews            ProfessionalReview[]
 
   @@index([specialty])
   @@index([state, city])
@@ -247,6 +252,7 @@ model EmployerProfile {
   sentInvitations       JobInvitation[]
   savedCandidates       SavedCandidate[]
   savedSearches         SavedTalentSearch[]
+  reviewsSubmitted      ProfessionalReview[]
 
   @@index([organizationName])
   @@index([state, city])
@@ -908,6 +914,94 @@ model SavedTalentSearch {
 
   @@index([employerId, updatedAt])
   @@map("saved_talent_searches")
+}
+
+// ==========================================
+// PORTFOLIOS, RATINGS & REVIEWS (PHASE 6)
+// ==========================================
+
+enum ReviewModerationStatus {
+  PUBLISHED
+  HIDDEN
+  REMOVED
+}
+
+enum ReviewReportStatus {
+  OPEN
+  DISMISSED
+  ACTION_TAKEN
+}
+
+model PortfolioItem {
+  id String @id @default(uuid()) @db.Char(36)
+
+  jobSeekerId String  @map("job_seeker_id") @db.Char(36)
+  title       String  @db.VarChar(200)
+  category    String? @db.VarChar(100)
+  description String  @db.Text
+  url         String? @db.VarChar(500)
+  isPublished Boolean @default(true) @map("is_published")
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  jobSeeker JobSeekerProfile @relation(fields: [jobSeekerId], references: [id], onDelete: Cascade)
+
+  @@index([jobSeekerId, isPublished, sortOrder])
+  @@map("portfolio_items")
+}
+
+model ProfessionalReview {
+  id String @id @default(uuid()) @db.Char(36)
+
+  jobSeekerId        String                 @map("job_seeker_id") @db.Char(36)
+  employerId         String                 @map("employer_id") @db.Char(36)
+  applicationId      String?                @map("application_id") @db.Char(36)
+  rating             Int
+  comment            String?                @db.Text
+  status             ReviewModerationStatus @default(PUBLISHED)
+  moderatedByAdminId String?                @map("moderated_by_admin_id") @db.Char(36)
+  moderationReason   String?                @map("moderation_reason") @db.Text
+  moderatedAt        DateTime?              @map("moderated_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  jobSeeker   JobSeekerProfile @relation(fields: [jobSeekerId], references: [id], onDelete: Cascade)
+  employer    EmployerProfile  @relation(fields: [employerId], references: [id], onDelete: Cascade)
+  moderatedBy User?            @relation("ReviewModerator", fields: [moderatedByAdminId], references: [id], onDelete: SetNull)
+  reports     ReviewReport[]
+
+  @@unique([jobSeekerId, employerId])
+  @@index([jobSeekerId, status, createdAt])
+  @@index([status, createdAt])
+  @@map("professional_reviews")
+}
+
+model ReviewReport {
+  id String @id @default(uuid()) @db.Char(36)
+
+  reviewId          String             @map("review_id") @db.Char(36)
+  reporterUserId    String             @map("reporter_user_id") @db.Char(36)
+  reason            UserReportReason
+  description       String?            @db.Text
+  status            ReviewReportStatus @default(OPEN)
+  reviewedByAdminId String?            @map("reviewed_by_admin_id") @db.Char(36)
+  adminNotes        String?            @map("admin_notes") @db.Text
+  reviewedAt        DateTime?          @map("reviewed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  review     ProfessionalReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  reporter   User               @relation("ReviewReportsSubmitted", fields: [reporterUserId], references: [id], onDelete: Cascade)
+  reviewedBy User?              @relation("ReviewReportsReviewed", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@unique([reviewId, reporterUserId])
+  @@index([status, createdAt])
+  @@index([reviewId])
+  @@map("review_reports")
 }
 
 // ==========================================

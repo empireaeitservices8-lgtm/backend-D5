@@ -13,6 +13,10 @@ import {
   sendEmployerInvitation,
   listEmployerInvitations,
 } from "../controllers/talent.controller";
+import {
+  listEmployerReviews,
+  createEmployerReview,
+} from "../controllers/portfolioReview.controller";
 import { authenticate } from "../middleware/auth.middleware";
 import { authorize } from "../middleware/role.middleware";
 import { csrfProtection } from "../middleware/csrf.middleware";
@@ -35,6 +39,8 @@ router.post("/saved-candidates/:jobSeekerId", saveCandidate);
 router.delete("/saved-candidates/:jobSeekerId", removeSavedCandidate);
 router.get("/invitations", listEmployerInvitations);
 router.post("/invitations", sendEmployerInvitation);
+router.get("/reviews", listEmployerReviews);
+router.post("/reviews", createEmployerReview);
 
 export default router;
 
