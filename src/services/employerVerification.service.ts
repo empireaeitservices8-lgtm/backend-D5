@@ -6,6 +6,7 @@ import {
   MAX_EMPLOYER_DOCS_PER_ORG,
   VERIFICATION_DOC_MAX_SIZE_BYTES,
   deletePrivateFile,
+  privateFileExists,
   savePrivateFile,
 } from "../utils/storage";
 import { createNotification } from "./notification.service";
@@ -330,6 +331,21 @@ export const employerVerificationService = {
 
     if (payload.status === "REJECTED" && !payload.rejectionReason?.trim()) {
       throw new AppError("Rejection reason is required", 400);
+    }
+
+    if (payload.status === "VERIFIED") {
+      const targetDoc = await prisma.employerVerificationDocument.findUnique({
+        where: { id: documentId },
+        select: { id: true, storagePath: true },
+      });
+      if (!targetDoc) throw new AppError("Document not found", 404);
+      const docAvailable = await privateFileExists(targetDoc.storagePath);
+      if (!docAvailable) {
+        throw new AppError(
+          "Employer verification document is unavailable. Please request the employer to re-upload the document.",
+          409
+        );
+      }
     }
 
     return prisma.$transaction(async (tx) => {

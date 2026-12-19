@@ -215,7 +215,7 @@ export const downloadAdminCredential = async (
       mimeType: doc.mimeType,
       inline: req.query.preview === "true",
       missingMessage:
-        "Credential document is unavailable on the server. Please request the candidate to re-upload the document.",
+        "Employer verification document is unavailable. Please request the employer to re-upload the document.",
     });
   } catch (error) {
     next(error);
@@ -275,7 +275,7 @@ export const downloadAdminEmployerDoc = async (
       mimeType: doc.mimeType,
       inline: req.query.preview === "true",
       missingMessage:
-        "Credential document is unavailable on the server. Please request the candidate to re-upload the document.",
+        "Employer verification document is unavailable. Please request the employer to re-upload the document.",
     });
   } catch (error) {
     next(error);
