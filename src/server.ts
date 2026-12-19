@@ -6,11 +6,13 @@ import {
   closeDatabase,
 } from "./config/database";
 import { initSocketServer } from "./realtime/socket";
+import { schedulerService } from "./services/scheduler.service";
 
 let server: Server | null = null;
 
 function shutdown(signal: string) {
   console.log(`\n${signal} received. Closing server...`);
+  schedulerService.stopInProcessScheduler();
 
   const timeout = setTimeout(() => {
     console.error("Forced server shutdown.");
@@ -60,6 +62,7 @@ async function startServer() {
   initSocketServer(httpServer);
 
   server = httpServer.listen(env.PORT, () => {
+    schedulerService.startInProcessScheduler();
     console.log("");
     console.log("====================================");
     console.log("      D5 CONNECT BACKEND");

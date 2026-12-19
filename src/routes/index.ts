@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 
 import healthRoutes from "./health.routes";
+import internalRoutes from "./internal.routes";
 import authRoutes from "./auth.routes";
 import publicRoutes from "./public.routes";
 import memberNewsRoutes from "./memberNews.routes";
@@ -55,6 +56,7 @@ function noStorePrivateResponses(
 
 // HEALTH & PUBLIC
 router.use("/health", healthRoutes);
+router.use("/internal", noStorePrivateResponses, internalRoutes);
 router.use("/public", publicRoutes);
 
 // AUTHENTICATION, NOTIFICATIONS, BILLING & SUPPORT
