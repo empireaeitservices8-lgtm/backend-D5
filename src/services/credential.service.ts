@@ -10,6 +10,7 @@ import {
   MAX_CREDENTIALS_PER_USER,
   VERIFICATION_DOC_MAX_SIZE_BYTES,
   deletePrivateFile,
+  privateFileExists,
   savePrivateFile,
 } from "../utils/storage";
 import { createNotification } from "./notification.service";
@@ -470,6 +471,21 @@ export const credentialService = {
 
     if (payload.status === "REJECTED" && !payload.rejectionReason?.trim()) {
       throw new AppError("Rejection reason is required", 400);
+    }
+
+    if (payload.status === "VERIFIED") {
+      const targetDoc = await prisma.credentialDocument.findUnique({
+        where: { id: credentialId },
+        select: { id: true, storagePath: true },
+      });
+      if (!targetDoc) throw new AppError("Credential not found", 404);
+      const docAvailable = await privateFileExists(targetDoc.storagePath);
+      if (!docAvailable) {
+        throw new AppError(
+          "Credential document is unavailable. Please request the candidate to re-upload the document before verification.",
+          409
+        );
+      }
     }
 
     return prisma.$transaction(async (tx) => {

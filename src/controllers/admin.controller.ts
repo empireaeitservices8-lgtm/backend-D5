@@ -214,6 +214,8 @@ export const downloadAdminCredential = async (
       fileName: doc.fileName,
       mimeType: doc.mimeType,
       inline: req.query.preview === "true",
+      missingMessage:
+        "Credential document is unavailable on the server. Please request the candidate to re-upload the document.",
     });
   } catch (error) {
     next(error);
@@ -272,6 +274,8 @@ export const downloadAdminEmployerDoc = async (
       fileName: doc.fileName,
       mimeType: doc.mimeType,
       inline: req.query.preview === "true",
+      missingMessage:
+        "Credential document is unavailable on the server. Please request the candidate to re-upload the document.",
     });
   } catch (error) {
     next(error);

@@ -114,6 +114,8 @@ export const downloadCredential = async (
       fileName: doc.fileName,
       mimeType: doc.mimeType,
       inline: req.query.preview === "true",
+      missingMessage:
+        "Your credential document is unavailable on the server. Please re-upload the document.",
     });
   } catch (error) {
     next(error);

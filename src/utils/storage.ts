@@ -187,7 +187,10 @@ export async function streamPrivateFile(
     const publicId = options.storagePath.slice(CLOUDINARY_RAW_PREFIX.length);
     if (!publicId) throw new AppError(missingMsg, 404);
 
-    const ext = path.extname(sanitizedName).replace(".", "") || "pdf";
+    const ext =
+      path.extname(publicId).replace(".", "") ||
+      path.extname(sanitizedName).replace(".", "") ||
+      "pdf";
     const signedUrl = cloudinary.utils.private_download_url(publicId, ext, {
       resource_type: "raw",
       type: "authenticated",
