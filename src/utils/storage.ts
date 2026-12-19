@@ -48,32 +48,56 @@ export function resolveSafeUploadPath(relativePath: string): string {
   return resolved;
 }
 
-export async function privateFileExists(
+export type PrivateFileAvailability =
+  | "AVAILABLE"
+  | "MISSING"
+  | "TEMPORARY_ERROR";
+
+export async function checkPrivateFileAvailability(
   storagePath: string | null | undefined
-): Promise<boolean> {
-  if (!storagePath || !storagePath.trim()) return false;
+): Promise<PrivateFileAvailability> {
+  if (!storagePath || !storagePath.trim()) return "MISSING";
 
   if (storagePath.startsWith(CLOUDINARY_RAW_PREFIX)) {
-    const publicId = storagePath.slice(CLOUDINARY_RAW_PREFIX.length);
-    if (!publicId) return false;
+    const publicId = storagePath.slice(CLOUDINARY_RAW_PREFIX.length).trim();
+    if (!publicId) return "MISSING";
     try {
-      await cloudinary.api.resource(publicId, {
+      const resource = await cloudinary.api.resource(publicId, {
         resource_type: "raw",
         type: "authenticated",
       });
-      return true;
-    } catch {
-      return false;
+      return Number(resource?.bytes ?? 0) > 0 ? "AVAILABLE" : "MISSING";
+    } catch (err: unknown) {
+      const httpCode =
+        (err as { http_code?: number; error?: { http_code?: number } })?.error
+          ?.http_code ?? (err as { http_code?: number })?.http_code;
+      if (httpCode === 404) {
+        return "MISSING";
+      }
+      return "TEMPORARY_ERROR";
     }
   }
 
   try {
     const fullPath = resolveSafeUploadPath(storagePath);
     const stat = await fsp.stat(fullPath);
-    return stat.isFile() && stat.size > 0;
-  } catch {
-    return false;
+    return stat.isFile() && stat.size > 0 ? "AVAILABLE" : "MISSING";
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return "MISSING";
+    }
+    if (err instanceof AppError && err.statusCode === 400) {
+      return "MISSING";
+    }
+    return "TEMPORARY_ERROR";
   }
+}
+
+export async function privateFileExists(
+  storagePath: string | null | undefined
+): Promise<boolean> {
+  return (await checkPrivateFileAvailability(storagePath)) === "AVAILABLE";
 }
 
 export async function savePrivateFile(options: {

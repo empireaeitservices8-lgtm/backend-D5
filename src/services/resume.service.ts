@@ -4,6 +4,8 @@ import { AppError } from "../utils/AppError";
 import {
   MAX_RESUMES_PER_USER,
   RESUME_MAX_SIZE_BYTES,
+  type PrivateFileAvailability,
+  checkPrivateFileAvailability,
   deletePrivateFile,
   savePrivateFile,
 } from "../utils/storage";
@@ -12,7 +14,10 @@ import {
   updateResumeSchema,
 } from "../validators/resume.validator";
 
-function formatResume(resume: Resume) {
+function formatResume(
+  resume: Resume,
+  availability: PrivateFileAvailability = "AVAILABLE"
+) {
   return {
     id: resume.id,
     name: resume.name,
@@ -20,6 +25,8 @@ function formatResume(resume: Resume) {
     fileSize: resume.fileSize,
     mimeType: resume.mimeType,
     fileUrl: `/api/v1/job-seeker/resumes/${resume.id}/download`,
+    fileAvailable: availability !== "MISSING",
+    availabilityStatus: availability,
     isDefault: resume.isDefault,
     uploadedAt: resume.createdAt.toISOString(),
     updatedAt: resume.updatedAt.toISOString(),
@@ -51,7 +58,11 @@ export const resumeService = {
       orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
     });
 
-    return resumes.map(formatResume);
+    const availabilities = await Promise.all(
+      resumes.map((r) => checkPrivateFileAvailability(r.storagePath))
+    );
+
+    return resumes.map((r, idx) => formatResume(r, availabilities[idx]));
   },
 
   async getResumeById(userId: string, resumeId: string) {
@@ -69,7 +80,8 @@ export const resumeService = {
       throw new AppError("Resume not found", 404);
     }
 
-    return formatResume(resume);
+    const availability = await checkPrivateFileAvailability(resume.storagePath);
+    return formatResume(resume, availability);
   },
 
   async uploadResume(

@@ -9,6 +9,8 @@ import { AppError } from "../utils/AppError";
 import {
   MAX_CREDENTIALS_PER_USER,
   VERIFICATION_DOC_MAX_SIZE_BYTES,
+  type PrivateFileAvailability,
+  checkPrivateFileAvailability,
   deletePrivateFile,
   privateFileExists,
   savePrivateFile,
@@ -88,7 +90,7 @@ function formatCredential(doc: {
   createdAt: Date;
   updatedAt: Date;
   verifiedAt: Date | null;
-}, downloadBase = "/api/v1/job-seeker/credentials") {
+}, downloadBase = "/api/v1/job-seeker/credentials", availability: PrivateFileAvailability = "AVAILABLE") {
   return {
     id: doc.id,
     type: doc.type,
@@ -101,6 +103,8 @@ function formatCredential(doc: {
     fileSize: doc.fileSize,
     mimeType: doc.mimeType,
     fileUrl: `${downloadBase}/${doc.id}/download`,
+    fileAvailable: availability !== "MISSING",
+    availabilityStatus: availability,
     status: doc.status,
     rejectionReason: doc.rejectionReason ?? undefined,
     submittedAt: doc.createdAt.toISOString(),
@@ -180,8 +184,14 @@ export const credentialService = {
       prisma.credentialDocument.count({ where }),
     ]);
 
+    const availabilities = await Promise.all(
+      rows.map((r) => checkPrivateFileAvailability(r.storagePath))
+    );
+
     return {
-      credentials: rows.map((r) => formatCredential(r)),
+      credentials: rows.map((r, idx) =>
+        formatCredential(r, "/api/v1/job-seeker/credentials", availabilities[idx])
+      ),
       total,
       page,
       limit,

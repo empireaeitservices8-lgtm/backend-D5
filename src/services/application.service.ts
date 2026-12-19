@@ -4,7 +4,7 @@ import {
   type ApplicationStatus,
 } from "../generated/prisma/client";
 import { AppError } from "../utils/AppError";
-import { privateFileExists } from "../utils/storage";
+import { checkPrivateFileAvailability } from "../utils/storage";
 import {
   applyJobSchema,
   jobSeekerApplicationsQuerySchema,
@@ -128,9 +128,24 @@ export const applicationService = {
         if (
           !resume.storagePath?.trim() ||
           !resume.fileName?.trim() ||
-          resume.fileSize <= 0 ||
-          !(await privateFileExists(resume.storagePath))
+          resume.fileSize <= 0
         ) {
+          throw new AppError(
+            "Selected resume file is missing or unavailable. Please upload a valid PDF resume before submitting your application.",
+            400
+          );
+        }
+
+        const resumeAvailability = await checkPrivateFileAvailability(
+          resume.storagePath
+        );
+        if (resumeAvailability === "TEMPORARY_ERROR") {
+          throw new AppError(
+            "Unable to verify resume storage right now. Please try again in a moment.",
+            503
+          );
+        }
+        if (resumeAvailability === "MISSING") {
           throw new AppError(
             "Selected resume file is missing or unavailable. Please upload a valid PDF resume before submitting your application.",
             400
@@ -191,9 +206,24 @@ export const applicationService = {
           if (
             !doc.storagePath?.trim() ||
             !doc.fileName?.trim() ||
-            doc.fileSize <= 0 ||
-            !(await privateFileExists(doc.storagePath))
+            doc.fileSize <= 0
           ) {
+            throw new AppError(
+              `Credential document for "${doc.title}" is missing or unavailable. Please re-upload it before applying.`,
+              400
+            );
+          }
+
+          const credAvailability = await checkPrivateFileAvailability(
+            doc.storagePath
+          );
+          if (credAvailability === "TEMPORARY_ERROR") {
+            throw new AppError(
+              `Unable to verify credential storage for "${doc.title}" right now. Please try again in a moment.`,
+              503
+            );
+          }
+          if (credAvailability === "MISSING") {
             throw new AppError(
               `Credential document for "${doc.title}" is missing or unavailable. Please re-upload it before applying.`,
               400
